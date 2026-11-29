@@ -199,12 +199,14 @@ FrequencyResponseDialog::FrequencyResponseDialog(const rf::Document& document, Q
     marker_->setTextFormat(Qt::PlainText);
     marker_->setWordWrap(true);
     marker_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    // Reserve three lines so the plot does not resize when the stability line appears.
+    marker_->setMinimumHeight(3 * marker_->fontMetrics().lineSpacing());
     markerLayout->addWidget(marker_, 1);
     connect(markerFrequency_, &QDoubleSpinBox::valueChanged, this,
             [this](double frequency) {
                 emit frequencySelected(rf::nearestMeasuredFrequency(document_, frequency));
             });
-    plot_->setMarkerOverlay(markerPanel);
+    layout->addWidget(markerPanel);
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close);
     auto* exportButton = buttons->addButton(tr("Export plot PNG..."), QDialogButtonBox::ActionRole);
     exportButton->setObjectName("exportResponse");

@@ -121,25 +121,6 @@ void ResponsePlotWidget::clearMarker()
     update();
 }
 
-void ResponsePlotWidget::setMarkerOverlay(QWidget* overlay)
-{
-    markerOverlay_ = overlay;
-    if (markerOverlay_) {
-        markerOverlay_->setParent(this);
-        markerOverlay_->raise();
-    }
-    update();
-}
-
-void ResponsePlotWidget::resizeEvent(QResizeEvent* event)
-{
-    QWidget::resizeEvent(event);
-    if (markerOverlay_) {
-        const int overlayHeight = 68;
-        markerOverlay_->setGeometry(0, height() - overlayHeight, width(), overlayHeight);
-    }
-}
-
 void ResponsePlotWidget::focusInEvent(QFocusEvent* event)
 {
     QWidget::focusInEvent(event);
@@ -170,7 +151,7 @@ QRectF ResponsePlotWidget::plotRect() const
     const int leftMargin = 52;
     const int rightMargin = (!onePort_ && (showK_ || showB1_)) ? 72 : 24;
     const int topMargin = 52;
-    const int bottomMargin = markerOverlay_ ? 94 : 34;
+    const int bottomMargin = 34;
     return QRectF(leftMargin, 52,
                   std::max(1, width() - leftMargin - rightMargin),
                   std::max(1, height() - topMargin - bottomMargin));
