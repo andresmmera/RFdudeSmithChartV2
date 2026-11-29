@@ -148,10 +148,12 @@ bool ResponsePlotWidget::event(QEvent* event)
 
 QRectF ResponsePlotWidget::plotRect() const
 {
-    const int leftMargin = 52;
-    const int rightMargin = (!onePort_ && (showK_ || showB1_)) ? 72 : 24;
+    // Margins leave room for tick labels plus a rotated axis title on the left/right
+    // and a title under the x tick labels.
+    const int leftMargin = 70;
+    const int rightMargin = (!onePort_ && (showK_ || showB1_)) ? 90 : 24;
     const int topMargin = 52;
-    const int bottomMargin = 34;
+    const int bottomMargin = 52;
     return QRectF(leftMargin, 52,
                   std::max(1, width() - leftMargin - rightMargin),
                   std::max(1, height() - topMargin - bottomMargin));
@@ -239,17 +241,36 @@ void ResponsePlotWidget::paintEvent(QPaintEvent*)
         painter.drawText(legendX + legendLineWidth + 6, legendY + 5, entry.name);
         legendX += itemWidth;
     }
+    painter.setPen(Qt::black);
+    painter.drawText(QRectF(area.left(), area.bottom() + 28, area.width(), 18),
+                     Qt::AlignHCenter | Qt::AlignTop, tr("Frequency (MHz)"));
+    painter.save();
+    painter.translate(14, area.center().y());
+    painter.rotate(-90);
+    painter.drawText(QRectF(-area.height() / 2, -10, area.height(), 20),
+                     Qt::AlignCenter, tr("Magnitude (dB)"));
+    painter.restore();
+    if (!onePort_ && (showK_ || showB1_)) {
+        const QString stabilityTitle = showK_ && showB1_ ? tr("K / B1")
+            : showK_ ? tr("K") : tr("B1");
+        painter.save();
+        painter.translate(width() - 12, area.center().y());
+        painter.rotate(90);
+        painter.drawText(QRectF(-area.height() / 2, -10, area.height(), 20),
+                         Qt::AlignCenter, stabilityTitle);
+        painter.restore();
+    }
     for (int i = 0; i <= 5; ++i) {
         const double y = area.top() + i * area.height() / 5;
         painter.setPen(QColor(220, 220, 220));
         painter.drawLine(QPointF(area.left(), y), QPointF(area.right(), y));
         painter.setPen(Qt::black);
-        painter.drawText(QRectF(2, y - 10, 52, 20), Qt::AlignRight | Qt::AlignVCenter,
+        painter.drawText(QRectF(22, y - 10, 44, 20), Qt::AlignRight | Qt::AlignVCenter,
                          QString::number(std::lerp(ceilingDb_, floorDb_, i / 5.0), 'g', 4));
         if (showK_ || showB1_) {
             if (!onePort_) {
                 painter.setPen(Qt::black);
-                painter.drawText(QRectF(area.right() + 6, y - 10, 68, 20),
+                painter.drawText(QRectF(area.right() + 6, y - 10, 60, 20),
                                  Qt::AlignLeft | Qt::AlignVCenter,
                                  QString::number(std::lerp(stabilityMaximum_, stabilityMinimum_,
                                                            i / 5.0), 'g', 4));
