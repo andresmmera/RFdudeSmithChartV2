@@ -16,6 +16,8 @@ public:
     void setMarker(double frequencyMHz);
     void clearMarker();
     const std::vector<rf::ResponseSample>& samples() const { return samples_; }
+    /// @brief dB per magnitude grid division actually drawn (the automatic choice when auto scale is on)
+    double effectiveDivisionDb() const;
     QPointF pointForSample(double frequencyMHz, double decibels) const;
 
 signals:

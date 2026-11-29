@@ -47,6 +47,7 @@ private:
     void exportTouchstone();
     void constrainSweep();
     void applyDisplayOptions();
+    void syncDivisionControl();
     rf::Document document_;
     rf::Sweep sweep_;
     FrequencySpinBox* start_;
@@ -69,4 +70,5 @@ private:
     bool terminated_ = false;
     bool singlePoint_ = false;
     bool updatingControls_ = false;
+    bool divisionLocked_ = false;
 };

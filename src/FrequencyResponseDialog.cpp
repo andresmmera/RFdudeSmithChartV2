@@ -156,9 +156,9 @@ FrequencyResponseDialog::FrequencyResponseDialog(const rf::Document& document, Q
     helpButton->setMenu(helpMenu);
     magnitudeDivision_ = new QComboBox;
     magnitudeDivision_->setObjectName("magnitudeDivision");
-    magnitudeDivision_->setToolTip(tr("Magnitude grid spacing in dB per division."));
-    magnitudeDivision_->addItem(tr("Auto"), 0.0);
-    for (const double db : {1.0, 2.0, 5.0, 10.0, 20.0, 50.0})
+    magnitudeDivision_->setToolTip(tr("Magnitude grid spacing in dB per division. Chosen automatically while Auto is checked."));
+    magnitudeDivision_->addItem(tr("Auto"), 0.0);  // text shows the step chosen by the plot
+    for (const double db : {1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0})
         magnitudeDivision_->addItem(tr("%1 dB").arg(db, 0, 'g', 5), db);
     magnitudeDivision_->setCurrentIndex(std::max(0, magnitudeDivision_->findData(document_.magnitudeDivisionDb)));
     const auto stabilityEnabled = !terminated_;
@@ -295,7 +295,10 @@ void FrequencyResponseDialog::applyDisplayOptions()
     const bool automatic = magnitudeAuto_->isChecked();
     double ceiling = magnitudeCeiling_->currentData().toDouble();
     double floor = magnitudeFloor_->currentData().toDouble();
-    const double division = magnitudeDivision_->currentData().toDouble();
+    // While locked (auto scale) the combo shows the plot's own choice, not a user value,
+    // so the stored manual value is kept; it is restored when auto scale is switched off.
+    const double division = (automatic || divisionLocked_)
+        ? document_.magnitudeDivisionDb : magnitudeDivision_->currentData().toDouble();
     if (!automatic && floor >= ceiling) {
         floor = std::max(-300.0, floor - 10.0);
         const int floorIndex = magnitudeFloor_->findData(floor);
@@ -313,8 +316,21 @@ void FrequencyResponseDialog::applyDisplayOptions()
     document_.magnitudeDivisionDb = division;
     plot_->setStabilityTraces(gmax, k, b1);
     plot_->setMagnitudeScale(automatic, ceiling, floor, division);
+    syncDivisionControl();
     emit displayOptionsChanged(gmaxPreference, kPreference, b1Preference,
                                automatic, ceiling, floor, division);
+}
+
+void FrequencyResponseDialog::syncDivisionControl()
+{
+    const bool automatic = magnitudeAuto_->isChecked();
+    const QSignalBlocker block(magnitudeDivision_);
+    // Item 0 is "Auto": its text reports the step the plot currently uses.
+    magnitudeDivision_->setItemText(0, tr("Auto (%1 dB)").arg(plot_->effectiveDivisionDb(), 0, 'g', 5));
+    magnitudeDivision_->setCurrentIndex(
+        automatic ? 0 : std::max(0, magnitudeDivision_->findData(document_.magnitudeDivisionDb)));
+    magnitudeDivision_->setEnabled(!automatic);
+    divisionLocked_ = automatic;
 }
 
 bool FrequencyResponseDialog::plotHasFocus() const
@@ -381,7 +397,6 @@ void FrequencyResponseDialog::setNetwork(const rf::Document& document)
         const QSignalBlocker autoBlock(magnitudeAuto_);
         const QSignalBlocker ceilingBlock(magnitudeCeiling_);
         const QSignalBlocker floorBlock(magnitudeFloor_);
-        const QSignalBlocker divisionBlock(magnitudeDivision_);
         stabilityGmax_->setChecked(document_.stabilityGmax);
         stabilityK_->setChecked(document_.stabilityK);
         stabilityB1_->setChecked(document_.stabilityB1);
@@ -392,8 +407,6 @@ void FrequencyResponseDialog::setNetwork(const rf::Document& document)
         magnitudeFloor_->setCurrentIndex(
             magnitudeFloor_->findData(document_.magnitudeFloorDb) < 0 ? 4
             : magnitudeFloor_->findData(document_.magnitudeFloorDb));
-        magnitudeDivision_->setCurrentIndex(
-            std::max(0, magnitudeDivision_->findData(document_.magnitudeDivisionDb)));
         magnitudeCeiling_->setEnabled(!document_.magnitudeAutoScale);
         magnitudeFloor_->setEnabled(!document_.magnitudeAutoScale);
     }
@@ -407,6 +420,7 @@ void FrequencyResponseDialog::setNetwork(const rf::Document& document)
                              document_.magnitudeCeilingDb,
                              document_.magnitudeFloorDb,
                              document_.magnitudeDivisionDb);
+    syncDivisionControl();
     if (loadChanged && document.measuredLoad) {
         // A measured load only exists in the terminated view; removing it leaves the mode as is.
         terminated_ = true;
@@ -464,6 +478,7 @@ void FrequencyResponseDialog::calculate()
             for (auto& sample : samples)
                 sample.s = {rf::inputReflection(document_, sample.frequencyMHz, sweep_.portOhms), 0, 0, 0};
         plot_->setResponse(plotSweep, std::move(samples), terminated_);
+        syncDivisionControl();  // auto scale may have changed the ceiling, hence the step
         status_->setText(tr("%1 points; both ports %2 ohm. Component network only.")
             .arg(sweep_.points).arg(sweep_.portOhms, 0, 'g', 7));
         if (terminated_) status_->setText(tr("%1 points; input reference %2 ohm. Starting load included; no S21/S22.")
