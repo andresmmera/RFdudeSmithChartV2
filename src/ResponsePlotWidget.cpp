@@ -27,6 +27,15 @@ double niceDivisionDb(double range)
     return 10 * decade;
 }
 
+// Smallest axis maximum (axis runs from 1) that holds the data; a range of at least 1
+// keeps the plot's range guards from distorting the scale.
+double coarseVswrCeiling(double maximum)
+{
+    for (const double ceiling : {2.0, 3.0, 5.0, 10.0, 20.0, 50.0})
+        if (maximum <= ceiling) return ceiling;
+    return 100;
+}
+
 double coarseCeilingDb(double maximum)
 {
     if (!std::isfinite(maximum)) return 0;
@@ -76,7 +85,22 @@ void ResponsePlotWidget::setResponse(const rf::Sweep& sweep, std::vector<rf::Res
                 maximum = std::max(maximum, metrics.msgDb);
         }
     }
-    if (magnitudeAutoScale_)
+    double maximumVswr = 1;
+    if (vswrMode_) {
+        for (const auto& sample : samples_) {
+            for (const auto& [shown, value] : {std::pair{showS11_, sample.s.s11},
+                                               std::pair{!onePort_ && showS22_, sample.s.s22}}) {
+                const double ratio = rf::vswr(value);
+                if (shown && std::isfinite(ratio)) maximumVswr = std::max(maximumVswr, ratio);
+            }
+        }
+    }
+    // In VSWR mode the axis always starts at 1 and is automatic; floorDb_/ceilingDb_ then
+    // hold VSWR values so the dB geometry below is reused unchanged.
+    floorDb_ = vswrMode_ ? 1.0 : magnitudeAutoScale_ ? -100.0 : std::clamp(floorSettingDb_, -150.0, 0.0);
+    if (vswrMode_)
+        ceilingDb_ = coarseVswrCeiling(maximumVswr);
+    else if (magnitudeAutoScale_)
         ceilingDb_ = coarseCeilingDb(maximum);
     else
         ceilingDb_ = std::max(magnitudeCeilingDb_, floorDb_ + 1);
@@ -110,7 +134,7 @@ double ResponsePlotWidget::effectiveDivisionDb() const
     const double range = std::max(ceilingDb_ - floorDb_, 1.0);
     // With auto scale the plot chooses the step; a manual step is kept unless it would
     // draw an unreadable number of lines (or is 0, meaning automatic).
-    if (!magnitudeAutoScale_ && divisionDb_ > 0 && range / divisionDb_ <= 40)
+    if (!vswrMode_ && !magnitudeAutoScale_ && divisionDb_ > 0 && range / divisionDb_ <= 40)
         return divisionDb_;
     return niceDivisionDb(range);
 }
@@ -121,6 +145,17 @@ void ResponsePlotWidget::setVisibleTraces(bool s11, bool s21, bool s22)
     showS21_ = s21;
     showS22_ = s22;
     setResponse(sweep_, samples_, onePort_);
+}
+
+void ResponsePlotWidget::setVswrMode(bool vswr)
+{
+    vswrMode_ = vswr;
+    setResponse(sweep_, samples_, onePort_);
+}
+
+double ResponsePlotWidget::levelOf(rf::Complex value) const
+{
+    return vswrMode_ ? rf::vswr(value) : db(value);
 }
 
 void ResponsePlotWidget::setStabilityTraces(bool gmax, bool k, bool b1)
@@ -137,7 +172,7 @@ void ResponsePlotWidget::setMagnitudeScale(bool automatic, double ceilingDb, dou
     divisionDb_ = std::max(0.0, divisionDb);
     magnitudeAutoScale_ = automatic;
     magnitudeCeilingDb_ = std::clamp(ceilingDb, 0.0, 150.0);
-    floorDb_ = automatic ? -100.0 : std::clamp(floorDb, -150.0, 0.0);
+    floorSettingDb_ = floorDb;  // setResponse() derives the effective floor
     setResponse(sweep_, samples_, onePort_);
 }
 
@@ -252,7 +287,8 @@ void ResponsePlotWidget::paintEvent(QPaintEvent*)
     };
     const std::array<QString, 3> stabilityNames{"Gmax/MSG", "K", "B1"};
     for (int i = 0; i < 3; ++i) {
-        if (!stabilityLegend[static_cast<std::size_t>(i)].first || onePort_) continue;
+        if (!stabilityLegend[static_cast<std::size_t>(i)].first || onePort_
+            || (i == 0 && vswrMode_)) continue;  // Gmax/MSG is in dB
         legendEntries.push_back({stabilityNames[i],
                                  stabilityLegend[static_cast<std::size_t>(i)].second,
                                  i == 0 ? Qt::SolidLine : Qt::DashLine});
@@ -282,7 +318,7 @@ void ResponsePlotWidget::paintEvent(QPaintEvent*)
     painter.translate(14, area.center().y());
     painter.rotate(-90);
     painter.drawText(QRectF(-area.height() / 2, -10, area.height(), 20),
-                     Qt::AlignCenter, tr("Magnitude (dB)"));
+                     Qt::AlignCenter, vswrMode_ ? tr("VSWR") : tr("Magnitude (dB)"));
     painter.restore();
     if (!onePort_ && (showK_ || showB1_)) {
         const QString stabilityTitle = showK_ && showB1_ ? tr("K / B1")
@@ -330,6 +366,13 @@ void ResponsePlotWidget::paintEvent(QPaintEvent*)
         painter.drawText(QRectF(22, y - 10, 44, 20), Qt::AlignRight | Qt::AlignVCenter,
                          QString::number(value, 'g', 4));
     }
+    // The grid runs down from the ceiling and may stop short of the floor; label the floor
+    // (for VSWR that is 1) unless it would crowd the last grid label.
+    if (magnitudeRange - lines * division > 0.25 * division) {
+        painter.setPen(Qt::black);
+        painter.drawText(QRectF(22, area.bottom() - 10, 44, 20), Qt::AlignRight | Qt::AlignVCenter,
+                         QString::number(floorDb_, 'g', 4));
+    }
     if (samples_.empty()) {
         painter.drawText(area, Qt::AlignCenter, tr("No response - apply a valid sweep."));
         return;
@@ -342,7 +385,7 @@ void ResponsePlotWidget::paintEvent(QPaintEvent*)
         bool first = true;
         for (const auto& sample : samples_) {
             const auto value = trace == 0 ? sample.s.s11 : trace == 1 ? sample.s.s21 : sample.s.s22;
-            const auto point = pointForSample(sample.frequencyMHz, db(value));
+            const auto point = pointForSample(sample.frequencyMHz, levelOf(value));
             if (first) path.moveTo(point);
             else path.lineTo(point);
             first = false;
@@ -353,11 +396,11 @@ void ResponsePlotWidget::paintEvent(QPaintEvent*)
         if (samples_.size() == 1) {
             const auto& s = samples_.front().s;
             const auto value = trace == 0 ? s.s11 : trace == 1 ? s.s21 : s.s22;
-            painter.drawEllipse(pointForSample(samples_.front().frequencyMHz, db(value)), 3, 3);
+            painter.drawEllipse(pointForSample(samples_.front().frequencyMHz, levelOf(value)), 3, 3);
         }
     }
     if (!onePort_) {
-        if (showGmax_) {
+        if (showGmax_ && !vswrMode_) {
             QPainterPath gmaxPath;
             QPainterPath msgPath;
             bool gmaxFirst = true;

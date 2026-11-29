@@ -12,6 +12,8 @@ public:
     void setFocusBorderEnabled(bool enabled);
     void setResponse(const rf::Sweep& sweep, std::vector<rf::ResponseSample> samples, bool onePort = false);
     void setVisibleTraces(bool s11, bool s21, bool s22);
+    /// @brief Plot VSWR (S11, S22) on a 1..N axis instead of dB. S21 and Gmax/MSG are not shown.
+    void setVswrMode(bool vswr);
     void setStabilityTraces(bool gmax, bool k, bool b1);
     void setMagnitudeScale(bool automatic, double ceilingDb, double floorDb, double divisionDb = 0);
     void setMarker(double frequencyMHz);
@@ -47,10 +49,17 @@ private:
     double magnitudeCeilingDb_ = 0;
     double floorDb_ = -100;
     double divisionDb_ = 0;
+    double floorSettingDb_ = -100;
+    bool vswrMode_ = false;
     double stabilityMinimum_ = -1;
     double stabilityMaximum_ = 5;
     bool magnitudeAutoScale_ = true;
-    bool traceVisible(int trace) const { return trace == 0 ? showS11_ : trace == 1 ? showS21_ : showS22_; }
+    bool traceVisible(int trace) const
+    {
+        if (vswrMode_ && trace == 1) return false;  // S21 has no VSWR
+        return trace == 0 ? showS11_ : trace == 1 ? showS21_ : showS22_;
+    }
+    double levelOf(rf::Complex value) const;
     bool showS11_ = true;
     bool showS21_ = true;
     bool showS22_ = true;

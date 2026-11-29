@@ -63,6 +63,12 @@ FrequencySpinBox* frequencyField(const QString& name, double valueMHz)
     return spin;
 }
 
+QString vswrText(rf::Complex value)
+{
+    const double ratio = rf::vswr(value);
+    return std::isinf(ratio) ? QStringLiteral("inf") : QString::number(ratio, 'f', 2);
+}
+
 QString magnitude(rf::Complex value)
 {
     const double m = std::abs(value);
@@ -138,6 +144,12 @@ FrequencyResponseDialog::FrequencyResponseDialog(const rf::Document& document, Q
     stabilityB1_ = new QCheckBox(tr("B1"));
     stabilityB1_->setObjectName("stabilityB1");
     stabilityB1_->setChecked(document_.stabilityB1);
+    yUnit_ = new QComboBox;
+    yUnit_->setObjectName("responseYUnit");
+    yUnit_->addItems({tr("dB"), tr("VSWR")});
+    yUnit_->setCurrentIndex(document_.responseVswr ? 1 : 0);
+    yUnit_->setToolTip(tr("Vertical axis. VSWR shows S11 (and S22) on an automatic 1..N axis; "
+                          "S21 and Gmax/MSG are dB-only and are hidden."));
     magnitudeAuto_ = new QCheckBox(tr("Auto"));
     magnitudeAuto_->setObjectName("magnitudeAutoScale");
     magnitudeAuto_->setChecked(document_.magnitudeAutoScale);
@@ -181,12 +193,7 @@ FrequencyResponseDialog::FrequencyResponseDialog(const rf::Document& document, Q
     for (const double db : {1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0})
         magnitudeDivision_->addItem(tr("%1 dB").arg(db, 0, 'g', 5), db);
     magnitudeDivision_->setCurrentIndex(std::max(0, magnitudeDivision_->findData(document_.magnitudeDivisionDb)));
-    const auto stabilityEnabled = !terminated_;
-    stabilityGmax_->setEnabled(stabilityEnabled);
-    stabilityK_->setEnabled(stabilityEnabled);
-    stabilityB1_->setEnabled(stabilityEnabled);
-    traceS21_->setEnabled(stabilityEnabled);  // two-port traces
-    traceS22_->setEnabled(stabilityEnabled);
+    updateTraceControls();
     const auto add = [&](int row, int column, const QString& text, QWidget* widget) {
         controls->addWidget(new QLabel(text), row, column);
         controls->addWidget(widget, row, column + 1);
@@ -217,6 +224,7 @@ FrequencyResponseDialog::FrequencyResponseDialog(const rf::Document& document, Q
     traceStrip->addStretch(1);
     auto* axisStrip = new QHBoxLayout;
     axisStrip->addWidget(new QLabel(tr("Y axis")));
+    axisStrip->addWidget(yUnit_);
     axisStrip->addWidget(magnitudeAuto_);
     axisStrip->addWidget(new QLabel(tr("Ceiling")));
     axisStrip->addWidget(magnitudeCeiling_);
@@ -236,6 +244,7 @@ FrequencyResponseDialog::FrequencyResponseDialog(const rf::Document& document, Q
     connect(stabilityGmax_, &QCheckBox::toggled, this, [this](bool) { applyDisplayOptions(); });
     connect(stabilityK_, &QCheckBox::toggled, this, [this](bool) { applyDisplayOptions(); });
     connect(stabilityB1_, &QCheckBox::toggled, this, [this](bool) { applyDisplayOptions(); });
+    connect(yUnit_, &QComboBox::currentIndexChanged, this, [this](int) { applyDisplayOptions(); });
     connect(magnitudeAuto_, &QCheckBox::toggled, this, [this](bool) { applyDisplayOptions(); });
     for (auto* spin : {magnitudeCeiling_, magnitudeFloor_})
         connect(spin, &QDoubleSpinBox::valueChanged, this, [this] {
@@ -305,12 +314,7 @@ void FrequencyResponseDialog::applySweep()
               scale_->currentIndex() == 1, ports_->value()};
     terminated_ = mode_->currentIndex() == 1;
     applyDisplayOptions();
-    const bool stabilityEnabled = !terminated_;
-    stabilityGmax_->setEnabled(stabilityEnabled);
-    stabilityK_->setEnabled(stabilityEnabled);
-    stabilityB1_->setEnabled(stabilityEnabled);
-    traceS21_->setEnabled(stabilityEnabled);  // two-port traces
-    traceS22_->setEnabled(stabilityEnabled);
+    updateTraceControls();
     calculate();
     if (sweep_.stopMHz > sweep_.startMHz)
         emit sweepChanged(sweep_.startMHz, sweep_.stopMHz, sweep_.points,
@@ -329,6 +333,7 @@ void FrequencyResponseDialog::applyDisplayOptions()
     const bool k = !terminated_ && kPreference;
     const bool b1 = !terminated_ && b1Preference;
     const bool automatic = magnitudeAuto_->isChecked();
+    const bool vswr = yUnit_->currentIndex() == 1;
     displayTimer_->stop();  // a pending delayed apply is superseded by this one
     double ceiling = magnitudeCeiling_->value();
     double floor = magnitudeFloor_->value();
@@ -343,8 +348,11 @@ void FrequencyResponseDialog::applyDisplayOptions()
         magnitudeFloor_->setValue(floor);
         floor = magnitudeFloor_->value();
     }
-    magnitudeCeiling_->setEnabled(!automatic);
-    magnitudeFloor_->setEnabled(!automatic);
+    // The VSWR axis is always automatic, so the dB scale controls do not apply to it.
+    magnitudeAuto_->setEnabled(!vswr);
+    magnitudeCeiling_->setEnabled(!automatic && !vswr);
+    magnitudeFloor_->setEnabled(!automatic && !vswr);
+    document_.responseVswr = vswr;
     document_.showS11 = s11;
     document_.showS21 = s21;
     document_.showS22 = s22;
@@ -355,12 +363,25 @@ void FrequencyResponseDialog::applyDisplayOptions()
     document_.magnitudeCeilingDb = ceiling;
     document_.magnitudeFloorDb = floor;
     document_.magnitudeDivisionDb = division;
+    plot_->setVswrMode(vswr);
     plot_->setVisibleTraces(s11, s21, s22);
     plot_->setStabilityTraces(gmax, k, b1);
+    updateTraceControls();
     plot_->setMagnitudeScale(automatic, ceiling, floor, division);
     syncDivisionControl();
     emit displayOptionsChanged(gmaxPreference, kPreference, b1Preference,
-                               automatic, ceiling, floor, division, s11, s21, s22);
+                               automatic, ceiling, floor, division, s11, s21, s22, vswr);
+}
+
+void FrequencyResponseDialog::updateTraceControls()
+{
+    const bool twoPort = !terminated_;
+    const bool vswr = yUnit_->currentIndex() == 1;
+    traceS21_->setEnabled(twoPort && !vswr);   // S21 and Gmax/MSG have no VSWR form
+    traceS22_->setEnabled(twoPort);
+    stabilityGmax_->setEnabled(twoPort && !vswr);
+    stabilityK_->setEnabled(twoPort);
+    stabilityB1_->setEnabled(twoPort);
 }
 
 void FrequencyResponseDialog::updateScaleLimits()
@@ -375,14 +396,16 @@ void FrequencyResponseDialog::updateScaleLimits()
 
 void FrequencyResponseDialog::syncDivisionControl()
 {
-    const bool automatic = magnitudeAuto_->isChecked();
+    const bool vswr = yUnit_->currentIndex() == 1;
+    const bool locked = magnitudeAuto_->isChecked() || vswr;  // the VSWR axis is always automatic
     const QSignalBlocker block(magnitudeDivision_);
     // Item 0 is "Auto": its text reports the step the plot currently uses.
-    magnitudeDivision_->setItemText(0, tr("Auto (%1 dB)").arg(plot_->effectiveDivisionDb(), 0, 'g', 5));
+    magnitudeDivision_->setItemText(0, (vswr ? tr("Auto (%1)") : tr("Auto (%1 dB)"))
+                                           .arg(plot_->effectiveDivisionDb(), 0, 'g', 5));
     magnitudeDivision_->setCurrentIndex(
-        automatic ? 0 : std::max(0, magnitudeDivision_->findData(document_.magnitudeDivisionDb)));
-    magnitudeDivision_->setEnabled(!automatic);
-    divisionLocked_ = automatic;
+        locked ? 0 : std::max(0, magnitudeDivision_->findData(document_.magnitudeDivisionDb)));
+    magnitudeDivision_->setEnabled(!locked);
+    divisionLocked_ = locked;
 }
 
 bool FrequencyResponseDialog::plotHasFocus() const
@@ -443,6 +466,7 @@ void FrequencyResponseDialog::setNetwork(const rf::Document& document)
         terminated_ = document_.frequencyResponseTerminated;
     }
     {
+        const QSignalBlocker unitBlock(yUnit_);
         const QSignalBlocker s11Block(traceS11_);
         const QSignalBlocker s21Block(traceS21_);
         const QSignalBlocker s22Block(traceS22_);
@@ -452,6 +476,7 @@ void FrequencyResponseDialog::setNetwork(const rf::Document& document)
         const QSignalBlocker autoBlock(magnitudeAuto_);
         const QSignalBlocker ceilingBlock(magnitudeCeiling_);
         const QSignalBlocker floorBlock(magnitudeFloor_);
+        yUnit_->setCurrentIndex(document_.responseVswr ? 1 : 0);
         traceS11_->setChecked(document_.showS11);
         traceS21_->setChecked(document_.showS21);
         traceS22_->setChecked(document_.showS22);
@@ -463,15 +488,13 @@ void FrequencyResponseDialog::setNetwork(const rf::Document& document)
         magnitudeFloor_->setMaximum(0);
         magnitudeCeiling_->setValue(document_.magnitudeCeilingDb);
         magnitudeFloor_->setValue(document_.magnitudeFloorDb);
-        magnitudeCeiling_->setEnabled(!document_.magnitudeAutoScale);
-        magnitudeFloor_->setEnabled(!document_.magnitudeAutoScale);
+        magnitudeAuto_->setEnabled(!document_.responseVswr);
+        magnitudeCeiling_->setEnabled(!document_.magnitudeAutoScale && !document_.responseVswr);
+        magnitudeFloor_->setEnabled(!document_.magnitudeAutoScale && !document_.responseVswr);
     }
     updateScaleLimits();
-    stabilityGmax_->setEnabled(!terminated_);
-    stabilityK_->setEnabled(!terminated_);
-    stabilityB1_->setEnabled(!terminated_);
-    traceS21_->setEnabled(!terminated_);
-    traceS22_->setEnabled(!terminated_);
+    updateTraceControls();
+    plot_->setVswrMode(document_.responseVswr);
     plot_->setVisibleTraces(document_.showS11, document_.showS21, document_.showS22);
     plot_->setStabilityTraces(!terminated_ && document_.stabilityGmax,
                               !terminated_ && document_.stabilityK,
@@ -485,11 +508,7 @@ void FrequencyResponseDialog::setNetwork(const rf::Document& document)
         // A measured load only exists in the terminated view; removing it leaves the mode as is.
         terminated_ = true;
         mode_->setCurrentIndex(1);
-        stabilityGmax_->setEnabled(false);
-        stabilityK_->setEnabled(false);
-        stabilityB1_->setEnabled(false);
-        traceS21_->setEnabled(false);
-        traceS22_->setEnabled(false);
+        updateTraceControls();
         plot_->setStabilityTraces(false, false, false);
     }
     updatingControls_ = false;
@@ -566,11 +585,11 @@ void FrequencyResponseDialog::updateMarker()
         const QSignalBlocker markerBlock(markerFrequency_);
         markerFrequency_->setValue(document_.frequencyMHz);
         plot_->setMarker(document_.frequencyMHz);
-        marker_->setText(tr("Analysis marker: %1 MHz%2\nS11: %3 dB     S21: %4 dB     S22: %5 dB")
+        marker_->setText(tr("Analysis marker: %1 MHz%2\nS11: %3 dB (VSWR %6)     S21: %4 dB     S22: %5 dB (VSWR %7)")
             .arg(document_.frequencyMHz, 0, 'g', 9)
             .arg(document_.frequencyMHz < sweep_.startMHz || document_.frequencyMHz > sweep_.stopMHz
                      ? tr(" (outside sweep)") : QString{})
-            .arg(magnitude(s.s11), magnitude(s.s21), magnitude(s.s22)));
+            .arg(magnitude(s.s11), magnitude(s.s21), magnitude(s.s22), vswrText(s.s11), vswrText(s.s22)));
         if (!terminated_
             && (document_.stabilityGmax || document_.stabilityK || document_.stabilityB1)) {
             const auto stability = rf::stabilityMetrics(s);
@@ -585,10 +604,10 @@ void FrequencyResponseDialog::updateMarker()
                 .arg(QString::number(stability.deltaMagnitude, 'g', 7))
                 .arg(QString::number(stability.b1, 'g', 7)));
         }
-        if (terminated_) marker_->setText(tr("Analysis marker: %1 MHz%2\nTerminated input S11: %3 dB")
+        if (terminated_) marker_->setText(tr("Analysis marker: %1 MHz%2\nTerminated input S11: %3 dB (VSWR %4)")
             .arg(document_.frequencyMHz, 0, 'g', 9)
             .arg(document_.frequencyMHz < sweep_.startMHz || document_.frequencyMHz > sweep_.stopMHz
-                     ? tr(" (outside sweep)") : QString{}).arg(magnitude(s.s11)));
+                     ? tr(" (outside sweep)") : QString{}).arg(magnitude(s.s11), vswrText(s.s11)));
     } catch (const std::exception& e) {
         plot_->clearMarker();
         marker_->setText(tr("Cannot calculate marker: %1").arg(e.what()));
@@ -667,29 +686,31 @@ QImage FrequencyResponseDialog::responseImage()
 
     const int margin = 20;
     const int width = std::max(900, plotSize.width() + 2 * margin);
+    const QString amplitude = document_.responseVswr
+        ? tr("VSWR (S11, S22), automatic scale from 1")
+        : tr("%1 dB to %2 dB")
+              .arg(document_.magnitudeAutoScale ? tr("auto ceiling")
+                                                : QString::number(document_.magnitudeCeilingDb, 'g', 7))
+              .arg(document_.magnitudeAutoScale ? -100.0 : document_.magnitudeFloorDb, 0, 'g', 7);
     QString header = tr("%1\nFrequency response: %2 - %3 MHz, %4, %5 points; both ports %6 ohm\n"
         "Port 1: input; port 2: load end. External source/start/goal terminations excluded.\n"
         "Microstrip dielectric loss and measured blocks included; complex linear interpolation, no extrapolation.\n"
-        "Amplitude %7 dB to %8 dB.")
+        "Amplitude %7.")
         .arg(QString::fromStdString(document_.title))
         .arg(sweep_.startMHz, 0, 'g', 8).arg(sweep_.stopMHz, 0, 'g', 8)
         .arg(sweep_.logarithmic ? tr("logarithmic") : tr("linear"))
         .arg(singlePoint_ ? 1 : sweep_.points).arg(sweep_.portOhms, 0, 'g', 8)
-        .arg(document_.magnitudeAutoScale ? tr("auto ceiling")
-                                          : QString::number(document_.magnitudeCeilingDb, 'g', 7))
-        .arg(document_.magnitudeAutoScale ? -100.0 : document_.magnitudeFloorDb, 0, 'g', 7);
+        .arg(amplitude);
     if (terminated_)
         header = tr("%1\nTerminated input S11: %2 - %3 MHz, %4, %5 points; input %6 ohm\n"
             "Starting/measured load included; S21/S22 not defined. Complex linear interpolation; no extrapolation.\n"
             "Microstrip dielectric loss and measured blocks included.\n"
-            "Amplitude %7 dB to %8 dB.")
+            "Amplitude %7.")
             .arg(QString::fromStdString(document_.title))
             .arg(sweep_.startMHz, 0, 'g', 8).arg(sweep_.stopMHz, 0, 'g', 8)
             .arg(sweep_.logarithmic ? tr("logarithmic") : tr("linear"))
             .arg(singlePoint_ ? 1 : sweep_.points).arg(sweep_.portOhms, 0, 'g', 8)
-            .arg(document_.magnitudeAutoScale ? tr("auto ceiling")
-                                              : QString::number(document_.magnitudeCeilingDb, 'g', 7))
-            .arg(document_.magnitudeAutoScale ? -100.0 : document_.magnitudeFloorDb, 0, 'g', 7);
+            .arg(amplitude);
     if (singlePoint_) header += tr("\nSingle measured frequency only; no sweep or extrapolation.");
     QImage image(width, plotSize.height() + 240, QImage::Format_RGB32);
     if (image.isNull()) return image;

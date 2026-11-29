@@ -272,6 +272,7 @@ QByteArray toJson(const rf::Document& d)
                                {"magnitudeCeilingDb", d.magnitudeCeilingDb},
                                {"magnitudeFloorDb", d.magnitudeFloorDb},
                                {"magnitudeDivisionDb", d.magnitudeDivisionDb},
+                               {"responseVswr", d.responseVswr},
                                {"s11Trajectory", d.s11Trajectory},
                                {"s22Trajectory", d.s22Trajectory},
                                {"simpleTrajectories", d.simpleTrajectories},
@@ -378,6 +379,7 @@ rf::Document fromJson(const QByteArray& data)
     if (std::isfinite(d.magnitudeCeilingDb)) d.magnitudeCeilingDb = std::clamp(d.magnitudeCeilingDb, 0.0, 150.0);
     if (std::isfinite(d.magnitudeFloorDb)) d.magnitudeFloorDb = std::clamp(d.magnitudeFloorDb, -150.0, 0.0);
     d.magnitudeDivisionDb = optionalNumber(display, "magnitudeDivisionDb", 0);
+    d.responseVswr = optionalBoolean(display, "responseVswr", false);
     d.s11Trajectory = optionalBoolean(display, "s11Trajectory", false);
     d.s22Trajectory = optionalBoolean(display, "s22Trajectory", false);
     d.simpleTrajectories = optionalBoolean(display, "simpleTrajectories", false);

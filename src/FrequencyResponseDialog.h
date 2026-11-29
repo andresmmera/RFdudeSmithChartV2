@@ -34,7 +34,7 @@ signals:
     void frequencySelected(double frequencyMHz);
     void displayOptionsChanged(bool gmax, bool k, bool b1,
                                bool automaticScale, double ceilingDb, double floorDb,
-                               double divisionDb, bool s11, bool s21, bool s22);
+                               double divisionDb, bool s11, bool s21, bool s22, bool vswr);
     void sweepChanged(double startMHz, double stopMHz, int points,
                       bool logarithmic, double portOhms, bool terminated);
     void frequencyTuneRequested(int direction);
@@ -50,6 +50,7 @@ private:
     void applyDisplayOptions();
     void syncDivisionControl();
     void updateScaleLimits();
+    void updateTraceControls();
     rf::Document document_;
     rf::Sweep sweep_;
     FrequencySpinBox* start_;
@@ -64,6 +65,7 @@ private:
     QCheckBox* stabilityGmax_;
     QCheckBox* stabilityK_;
     QCheckBox* stabilityB1_;
+    QComboBox* yUnit_;
     QCheckBox* magnitudeAuto_;
     QDoubleSpinBox* magnitudeCeiling_;
     QDoubleSpinBox* magnitudeFloor_;

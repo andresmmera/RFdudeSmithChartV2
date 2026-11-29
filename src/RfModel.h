@@ -120,6 +120,7 @@ struct Document
     bool magnitudeAutoScale = true;
     double magnitudeCeilingDb = 0;
     double magnitudeFloorDb = -100;
+    bool responseVswr = false;  // y axis shows VSWR (S11, S22) instead of dB
     double magnitudeDivisionDb = 0;  // dB per y-axis division; 0 = automatic (5 divisions)
     bool frequencyResponseConfigured = false;
     double frequencyResponseStartMHz = 100;
