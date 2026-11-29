@@ -660,8 +660,12 @@ void MainWindow::ensureFrequencyResponse()
         });
         connect(response_, &FrequencyResponseDialog::displayOptionsChanged, this,
                 [this](bool gmax, bool k, bool b1, bool automaticScale,
-                       double ceilingDb, double floorDb, double divisionDb) {
+                       double ceilingDb, double floorDb, double divisionDb,
+                       bool s11, bool s21, bool s22) {
                     change([=](rf::Document& d) {
+                        d.showS11 = s11;
+                        d.showS21 = s21;
+                        d.showS22 = s22;
                         d.stabilityGmax = gmax;
                         d.stabilityK = k;
                         d.stabilityB1 = b1;

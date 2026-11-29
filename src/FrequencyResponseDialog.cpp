@@ -25,6 +25,7 @@
 #include <QWidgetAction>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <stdexcept>
 
@@ -119,6 +120,15 @@ FrequencyResponseDialog::FrequencyResponseDialog(const rf::Document& document, Q
     mode_->setObjectName("responseMode");
     mode_->addItems({tr("Two-port (S11/S21/S22)"), tr("Terminated (S11 only)")});
     mode_->setCurrentIndex(terminated_ ? 1 : 0);
+    const std::array<std::pair<QCheckBox**, const char*>, 3> traceBoxes{{
+        {&traceS11_, "S11"}, {&traceS21_, "S21"}, {&traceS22_, "S22"}}};
+    for (const auto& [box, name] : traceBoxes) {
+        *box = new QCheckBox(QString::fromLatin1(name));
+        (*box)->setObjectName(QStringLiteral("trace") + QString::fromLatin1(name));
+    }
+    traceS11_->setChecked(document_.showS11);
+    traceS21_->setChecked(document_.showS21);
+    traceS22_->setChecked(document_.showS22);
     stabilityGmax_ = new QCheckBox(tr("Gmax / MSG"));
     stabilityGmax_->setObjectName("stabilityGmax");
     stabilityGmax_->setChecked(document_.stabilityGmax);
@@ -175,6 +185,8 @@ FrequencyResponseDialog::FrequencyResponseDialog(const rf::Document& document, Q
     stabilityGmax_->setEnabled(stabilityEnabled);
     stabilityK_->setEnabled(stabilityEnabled);
     stabilityB1_->setEnabled(stabilityEnabled);
+    traceS21_->setEnabled(stabilityEnabled);  // two-port traces
+    traceS22_->setEnabled(stabilityEnabled);
     const auto add = [&](int row, int column, const QString& text, QWidget* widget) {
         controls->addWidget(new QLabel(text), row, column);
         controls->addWidget(widget, row, column + 1);
@@ -195,6 +207,10 @@ FrequencyResponseDialog::FrequencyResponseDialog(const rf::Document& document, Q
     // Plot controls: how it is shown. They sit directly above the plot they act on.
     auto* traceStrip = new QHBoxLayout;
     traceStrip->addWidget(new QLabel(tr("Traces")));
+    traceStrip->addWidget(traceS11_);
+    traceStrip->addWidget(traceS21_);
+    traceStrip->addWidget(traceS22_);
+    traceStrip->addSpacing(12);
     traceStrip->addWidget(stabilityGmax_);
     traceStrip->addWidget(stabilityK_);
     traceStrip->addWidget(stabilityB1_);
@@ -215,6 +231,8 @@ FrequencyResponseDialog::FrequencyResponseDialog(const rf::Document& document, Q
     connect(points_, &QSpinBox::valueChanged, this, [this] { autoApply(); });
     connect(scale_, &QComboBox::currentIndexChanged, this, [this] { autoApply(); });
     connect(mode_, &QComboBox::currentIndexChanged, this, [this] { autoApply(); });
+    for (auto* box : {traceS11_, traceS21_, traceS22_})
+        connect(box, &QCheckBox::toggled, this, [this](bool) { applyDisplayOptions(); });
     connect(stabilityGmax_, &QCheckBox::toggled, this, [this](bool) { applyDisplayOptions(); });
     connect(stabilityK_, &QCheckBox::toggled, this, [this](bool) { applyDisplayOptions(); });
     connect(stabilityB1_, &QCheckBox::toggled, this, [this](bool) { applyDisplayOptions(); });
@@ -291,6 +309,8 @@ void FrequencyResponseDialog::applySweep()
     stabilityGmax_->setEnabled(stabilityEnabled);
     stabilityK_->setEnabled(stabilityEnabled);
     stabilityB1_->setEnabled(stabilityEnabled);
+    traceS21_->setEnabled(stabilityEnabled);  // two-port traces
+    traceS22_->setEnabled(stabilityEnabled);
     calculate();
     if (sweep_.stopMHz > sweep_.startMHz)
         emit sweepChanged(sweep_.startMHz, sweep_.stopMHz, sweep_.points,
@@ -302,6 +322,9 @@ void FrequencyResponseDialog::applyDisplayOptions()
     const bool gmaxPreference = stabilityGmax_->isChecked();
     const bool kPreference = stabilityK_->isChecked();
     const bool b1Preference = stabilityB1_->isChecked();
+    const bool s11 = traceS11_->isChecked();
+    const bool s21 = traceS21_->isChecked();
+    const bool s22 = traceS22_->isChecked();
     const bool gmax = !terminated_ && gmaxPreference;
     const bool k = !terminated_ && kPreference;
     const bool b1 = !terminated_ && b1Preference;
@@ -322,6 +345,9 @@ void FrequencyResponseDialog::applyDisplayOptions()
     }
     magnitudeCeiling_->setEnabled(!automatic);
     magnitudeFloor_->setEnabled(!automatic);
+    document_.showS11 = s11;
+    document_.showS21 = s21;
+    document_.showS22 = s22;
     document_.stabilityGmax = gmaxPreference;
     document_.stabilityK = kPreference;
     document_.stabilityB1 = b1Preference;
@@ -329,11 +355,12 @@ void FrequencyResponseDialog::applyDisplayOptions()
     document_.magnitudeCeilingDb = ceiling;
     document_.magnitudeFloorDb = floor;
     document_.magnitudeDivisionDb = division;
+    plot_->setVisibleTraces(s11, s21, s22);
     plot_->setStabilityTraces(gmax, k, b1);
     plot_->setMagnitudeScale(automatic, ceiling, floor, division);
     syncDivisionControl();
     emit displayOptionsChanged(gmaxPreference, kPreference, b1Preference,
-                               automatic, ceiling, floor, division);
+                               automatic, ceiling, floor, division, s11, s21, s22);
 }
 
 void FrequencyResponseDialog::updateScaleLimits()
@@ -416,12 +443,18 @@ void FrequencyResponseDialog::setNetwork(const rf::Document& document)
         terminated_ = document_.frequencyResponseTerminated;
     }
     {
+        const QSignalBlocker s11Block(traceS11_);
+        const QSignalBlocker s21Block(traceS21_);
+        const QSignalBlocker s22Block(traceS22_);
         const QSignalBlocker gmaxBlock(stabilityGmax_);
         const QSignalBlocker kBlock(stabilityK_);
         const QSignalBlocker b1Block(stabilityB1_);
         const QSignalBlocker autoBlock(magnitudeAuto_);
         const QSignalBlocker ceilingBlock(magnitudeCeiling_);
         const QSignalBlocker floorBlock(magnitudeFloor_);
+        traceS11_->setChecked(document_.showS11);
+        traceS21_->setChecked(document_.showS21);
+        traceS22_->setChecked(document_.showS22);
         stabilityGmax_->setChecked(document_.stabilityGmax);
         stabilityK_->setChecked(document_.stabilityK);
         stabilityB1_->setChecked(document_.stabilityB1);
@@ -437,6 +470,9 @@ void FrequencyResponseDialog::setNetwork(const rf::Document& document)
     stabilityGmax_->setEnabled(!terminated_);
     stabilityK_->setEnabled(!terminated_);
     stabilityB1_->setEnabled(!terminated_);
+    traceS21_->setEnabled(!terminated_);
+    traceS22_->setEnabled(!terminated_);
+    plot_->setVisibleTraces(document_.showS11, document_.showS21, document_.showS22);
     plot_->setStabilityTraces(!terminated_ && document_.stabilityGmax,
                               !terminated_ && document_.stabilityK,
                               !terminated_ && document_.stabilityB1);
@@ -452,6 +488,8 @@ void FrequencyResponseDialog::setNetwork(const rf::Document& document)
         stabilityGmax_->setEnabled(false);
         stabilityK_->setEnabled(false);
         stabilityB1_->setEnabled(false);
+        traceS21_->setEnabled(false);
+        traceS22_->setEnabled(false);
         plot_->setStabilityTraces(false, false, false);
     }
     updatingControls_ = false;

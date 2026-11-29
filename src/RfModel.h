@@ -111,6 +111,9 @@ struct Document
     bool stabilitySourceCircle = false;
     bool stabilityLoadCircle = false;
     bool stabilityUnstableShade = false;
+    bool showS11 = true;  // frequency-response trace visibility
+    bool showS21 = true;
+    bool showS22 = true;
     bool stabilityGmax = false;
     bool stabilityK = false;
     bool stabilityB1 = false;

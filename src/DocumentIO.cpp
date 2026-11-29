@@ -259,6 +259,9 @@ QByteArray toJson(const rf::Document& d)
         {"display", QJsonObject{{"admittance", d.admittance}, {"polar", d.polar},
                                {"qCurves", d.qCurves}, {"markers", d.markers},
                                {"vswrCircle", d.vswrCircle},
+                               {"showS11", d.showS11},
+                               {"showS21", d.showS21},
+                               {"showS22", d.showS22},
                                {"stabilityGmax", d.stabilityGmax},
                                {"stabilityK", d.stabilityK},
                                {"stabilityB1", d.stabilityB1},
@@ -358,6 +361,9 @@ rf::Document fromJson(const QByteArray& data)
     d.qCurves = boolean(display, "qCurves");
     d.markers = boolean(display, "markers");
     d.vswrCircle = boolean(display, "vswrCircle");
+    d.showS11 = optionalBoolean(display, "showS11", true);
+    d.showS21 = optionalBoolean(display, "showS21", true);
+    d.showS22 = optionalBoolean(display, "showS22", true);
     d.stabilityGmax = optionalBoolean(display, "stabilityGmax", false);
     d.stabilityK = optionalBoolean(display, "stabilityK", false);
     d.stabilityB1 = optionalBoolean(display, "stabilityB1", false);

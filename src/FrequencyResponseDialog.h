@@ -34,7 +34,7 @@ signals:
     void frequencySelected(double frequencyMHz);
     void displayOptionsChanged(bool gmax, bool k, bool b1,
                                bool automaticScale, double ceilingDb, double floorDb,
-                               double divisionDb);
+                               double divisionDb, bool s11, bool s21, bool s22);
     void sweepChanged(double startMHz, double stopMHz, int points,
                       bool logarithmic, double portOhms, bool terminated);
     void frequencyTuneRequested(int direction);
@@ -58,6 +58,9 @@ private:
     QSpinBox* points_;
     QComboBox* scale_;
     QComboBox* mode_;
+    QCheckBox* traceS11_;
+    QCheckBox* traceS21_;
+    QCheckBox* traceS22_;
     QCheckBox* stabilityGmax_;
     QCheckBox* stabilityK_;
     QCheckBox* stabilityB1_;

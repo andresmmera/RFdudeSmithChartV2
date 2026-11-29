@@ -11,6 +11,7 @@ public:
     explicit ResponsePlotWidget(QWidget* parent = nullptr);
     void setFocusBorderEnabled(bool enabled);
     void setResponse(const rf::Sweep& sweep, std::vector<rf::ResponseSample> samples, bool onePort = false);
+    void setVisibleTraces(bool s11, bool s21, bool s22);
     void setStabilityTraces(bool gmax, bool k, bool b1);
     void setMagnitudeScale(bool automatic, double ceilingDb, double floorDb, double divisionDb = 0);
     void setMarker(double frequencyMHz);
@@ -49,6 +50,10 @@ private:
     double stabilityMinimum_ = -1;
     double stabilityMaximum_ = 5;
     bool magnitudeAutoScale_ = true;
+    bool traceVisible(int trace) const { return trace == 0 ? showS11_ : trace == 1 ? showS21_ : showS22_; }
+    bool showS11_ = true;
+    bool showS21_ = true;
+    bool showS22_ = true;
     bool showGmax_ = false;
     bool showK_ = false;
     bool showB1_ = false;

@@ -64,8 +64,10 @@ void ResponsePlotWidget::setResponse(const rf::Sweep& sweep, std::vector<rf::Res
     onePort_ = onePort;
     double maximum = -300;
     for (const auto& sample : samples_) {
-        maximum = std::max(maximum, db(sample.s.s11));
-        if (!onePort_) maximum = std::max({maximum, db(sample.s.s21), db(sample.s.s22)});
+        // Only visible traces count towards the automatic ceiling.
+        if (showS11_) maximum = std::max(maximum, db(sample.s.s11));
+        if (!onePort_ && showS21_) maximum = std::max(maximum, db(sample.s.s21));
+        if (!onePort_ && showS22_) maximum = std::max(maximum, db(sample.s.s22));
         if (!onePort_ && showGmax_) {
             const auto metrics = rf::stabilityMetrics(sample.s);
             if (showGmax_ && metrics.gmaxDefined)
@@ -111,6 +113,14 @@ double ResponsePlotWidget::effectiveDivisionDb() const
     if (!magnitudeAutoScale_ && divisionDb_ > 0 && range / divisionDb_ <= 40)
         return divisionDb_;
     return niceDivisionDb(range);
+}
+
+void ResponsePlotWidget::setVisibleTraces(bool s11, bool s21, bool s22)
+{
+    showS11_ = s11;
+    showS21_ = s21;
+    showS22_ = s22;
+    setResponse(sweep_, samples_, onePort_);
 }
 
 void ResponsePlotWidget::setStabilityTraces(bool gmax, bool k, bool b1)
@@ -231,6 +241,7 @@ void ResponsePlotWidget::paintEvent(QPaintEvent*)
     };
     std::vector<LegendEntry> legendEntries;
     for (int i = 0; i < (onePort_ ? 1 : 3); ++i) {
+        if (!traceVisible(i)) continue;
         legendEntries.push_back({names[i], colors[i],
                                  i == 2 ? Qt::DashLine : Qt::SolidLine});
     }
@@ -326,6 +337,7 @@ void ResponsePlotWidget::paintEvent(QPaintEvent*)
     painter.save();
     painter.setClipRect(area.adjusted(1, 1, -1, -1));
     for (int trace = 0; trace < (onePort_ ? 1 : 3); ++trace) {
+        if (!traceVisible(trace)) continue;
         QPainterPath path;
         bool first = true;
         for (const auto& sample : samples_) {
