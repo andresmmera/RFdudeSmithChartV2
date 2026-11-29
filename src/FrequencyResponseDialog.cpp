@@ -61,7 +61,7 @@ FrequencyResponseDialog::FrequencyResponseDialog(const rf::Document& document, Q
     setWindowTitle(tr("Frequency response - S parameters"));
     resize(820, 820);
     setMinimumWidth(620);
-    setMinimumHeight(760);
+    setMinimumHeight(560);
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(8, 8, 8, 8);
     layout->setSpacing(6);
@@ -102,7 +102,7 @@ FrequencyResponseDialog::FrequencyResponseDialog(const rf::Document& document, Q
     scale_->setCurrentIndex(sweep_.logarithmic ? 1 : 0);
     mode_ = new QComboBox;
     mode_->setObjectName("responseMode");
-    mode_->addItems({tr("Two-port circuit: S11/S21/S22"), tr("Terminated input: S11 only")});
+    mode_->addItems({tr("Two-port (S11/S21/S22)"), tr("Terminated (S11 only)")});
     mode_->setCurrentIndex(terminated_ ? 1 : 0);
     stabilityGmax_ = new QCheckBox(tr("Gmax / MSG"));
     stabilityGmax_->setObjectName("stabilityGmax");
@@ -113,7 +113,7 @@ FrequencyResponseDialog::FrequencyResponseDialog(const rf::Document& document, Q
     stabilityB1_ = new QCheckBox(tr("B1"));
     stabilityB1_->setObjectName("stabilityB1");
     stabilityB1_->setChecked(document_.stabilityB1);
-    magnitudeAuto_ = new QCheckBox(tr("Auto amplitude scale"));
+    magnitudeAuto_ = new QCheckBox(tr("Auto"));
     magnitudeAuto_->setObjectName("magnitudeAutoScale");
     magnitudeAuto_->setChecked(document_.magnitudeAutoScale);
     magnitudeCeiling_ = new QComboBox;
@@ -162,23 +162,34 @@ FrequencyResponseDialog::FrequencyResponseDialog(const rf::Document& document, Q
         controls->addWidget(new QLabel(text), row, column);
         controls->addWidget(widget, row, column + 1);
     };
+    // Sweep controls only: what is computed. Field columns stretch, label columns do not.
+    controls->setHorizontalSpacing(8);
+    controls->setVerticalSpacing(4);
+    controls->setColumnStretch(1, 1);
+    controls->setColumnStretch(3, 1);
     add(0, 0, tr("Start"), frequencyEditor(start_));
     add(0, 2, tr("Stop"), frequencyEditor(stop_));
     add(1, 0, tr("Points"), points_);
-    add(1, 2, tr("Port reference (ohm)"), ports_);
-    add(2, 0, tr("Frequency scale"), scale_);
-    controls->addWidget(new QLabel(tr("Response")), 3, 0);
-    controls->addWidget(mode_, 3, 1, 1, 2);
-    controls->addWidget(helpButton, 3, 3);
-    controls->addWidget(new QLabel(tr("Stability")), 4, 0);
-    controls->addWidget(stabilityGmax_, 4, 1);
-    controls->addWidget(stabilityK_, 4, 2);
-    controls->addWidget(stabilityB1_, 4, 3);
-    controls->addWidget(magnitudeAuto_, 5, 0, 1, 2);
-    controls->addWidget(new QLabel(tr("Ceiling")), 5, 2);
-    controls->addWidget(magnitudeCeiling_, 5, 3);
-    controls->addWidget(new QLabel(tr("Floor")), 6, 2);
-    controls->addWidget(magnitudeFloor_, 6, 3);
+    add(1, 2, tr("Port Z (ohm)"), ports_);
+    add(2, 0, tr("Scale"), scale_);
+    add(2, 2, tr("Response"), mode_);
+    controls->addWidget(helpButton, 2, 4);
+
+    // Plot controls: how it is shown. They sit directly above the plot they act on.
+    auto* traceStrip = new QHBoxLayout;
+    traceStrip->addWidget(new QLabel(tr("Traces")));
+    traceStrip->addWidget(stabilityGmax_);
+    traceStrip->addWidget(stabilityK_);
+    traceStrip->addWidget(stabilityB1_);
+    traceStrip->addStretch(1);
+    auto* axisStrip = new QHBoxLayout;
+    axisStrip->addWidget(new QLabel(tr("Y axis")));
+    axisStrip->addWidget(magnitudeAuto_);
+    axisStrip->addWidget(new QLabel(tr("Ceiling")));
+    axisStrip->addWidget(magnitudeCeiling_);
+    axisStrip->addWidget(new QLabel(tr("Floor")));
+    axisStrip->addWidget(magnitudeFloor_);
+    axisStrip->addStretch(1);
 
     for (auto* spin : {static_cast<QDoubleSpinBox*>(start_), static_cast<QDoubleSpinBox*>(stop_), ports_})
         connect(spin, &QDoubleSpinBox::valueChanged, this, [this] { autoApply(); });
@@ -198,6 +209,8 @@ FrequencyResponseDialog::FrequencyResponseDialog(const rf::Document& document, Q
     status_->setWordWrap(true);
     status_->setTextFormat(Qt::PlainText);
     layout->addWidget(status_);
+    layout->addLayout(traceStrip);
+    layout->addLayout(axisStrip);
     plot_ = new ResponsePlotWidget;
     layout->addWidget(plot_, 1);
     auto* markerPanel = new QFrame;
