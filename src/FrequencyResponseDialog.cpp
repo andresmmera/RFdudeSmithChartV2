@@ -13,12 +13,15 @@
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QMenu>
 #include <QMessageBox>
 #include <QPainter>
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QSpinBox>
+#include <QToolButton>
 #include <QVBoxLayout>
+#include <QWidgetAction>
 
 #include <algorithm>
 #include <cmath>
@@ -62,13 +65,6 @@ FrequencyResponseDialog::FrequencyResponseDialog(const rf::Document& document, Q
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(8, 8, 8, 8);
     layout->setSpacing(6);
-    auto* explanation = new QLabel(tr(
-        "Port 1 = source / input; port 2 = load end. Both ports use the reference below.\n"
-        "Start/goal impedances and the schematic source resistor are external, not included. "
-        "S11 is input match with port 2 matched; it may differ from the terminated Smith chart.\n"
-        "Terminated-input mode instead includes the starting/measured load and plots S11 only."));
-    explanation->setWordWrap(true);
-    layout->addWidget(explanation);
     auto* controls = new QGridLayout;
     if (document.frequencyResponseConfigured) {
         sweep_.startMHz = document.frequencyResponseStartMHz;
@@ -134,6 +130,30 @@ FrequencyResponseDialog::FrequencyResponseDialog(const rf::Document& document, Q
     magnitudeFloor_->setCurrentIndex(
         magnitudeFloor_->findData(document_.magnitudeFloorDb) < 0 ? 4
         : magnitudeFloor_->findData(document_.magnitudeFloorDb));
+    // Reference text lives in a popup instead of permanently taking space above the plot.
+    auto* helpButton = new QToolButton;
+    helpButton->setObjectName("responseHelp");
+    helpButton->setText(tr("Help"));
+    helpButton->setPopupMode(QToolButton::InstantPopup);
+    auto* helpMenu = new QMenu(helpButton);
+    auto* helpText = new QLabel(tr(
+        "Port 1 = source / input; port 2 = load end. Both ports use the port reference impedance.\n\n"
+        "Start/goal impedances and the schematic source resistor are external and not included. "
+        "S11 is the input match with port 2 matched; it may differ from the terminated Smith chart. "
+        "Terminated-input mode instead includes the starting/measured load and plots S11 only.\n\n"
+        "Microstrip dielectric loss and measured blocks are included. Measured data uses complex "
+        "linear interpolation, with no extrapolation.\n\n"
+        "Click a frequency in the plot to update the Smith chart (undoable). Marker values are "
+        "calculated at the exact analysis frequency. S22 is dashed; coincident traces may overlap."));
+    helpText->setObjectName("responseHelpText");
+    helpText->setTextFormat(Qt::PlainText);
+    helpText->setWordWrap(true);
+    helpText->setFixedWidth(440);
+    helpText->setMargin(8);
+    auto* helpAction = new QWidgetAction(helpMenu);
+    helpAction->setDefaultWidget(helpText);
+    helpMenu->addAction(helpAction);
+    helpButton->setMenu(helpMenu);
     const auto stabilityEnabled = !terminated_;
     stabilityGmax_->setEnabled(stabilityEnabled);
     stabilityK_->setEnabled(stabilityEnabled);
@@ -148,7 +168,8 @@ FrequencyResponseDialog::FrequencyResponseDialog(const rf::Document& document, Q
     add(1, 2, tr("Port reference (ohm)"), ports_);
     add(2, 0, tr("Frequency scale"), scale_);
     controls->addWidget(new QLabel(tr("Response")), 3, 0);
-    controls->addWidget(mode_, 3, 1, 1, 3);
+    controls->addWidget(mode_, 3, 1, 1, 2);
+    controls->addWidget(helpButton, 3, 3);
     controls->addWidget(new QLabel(tr("Stability")), 4, 0);
     controls->addWidget(stabilityGmax_, 4, 1);
     controls->addWidget(stabilityK_, 4, 2);
@@ -177,11 +198,6 @@ FrequencyResponseDialog::FrequencyResponseDialog(const rf::Document& document, Q
     status_->setWordWrap(true);
     status_->setTextFormat(Qt::PlainText);
     layout->addWidget(status_);
-    auto* hint = new QLabel(tr("Click a frequency in the plot to update the Smith chart (undoable). "
-        "Marker values are calculated at the exact analysis frequency. Measured data uses complex linear interpolation. "
-        "S22 is dashed; coincident traces may overlap. The amplitude floor is configurable."));
-    hint->setWordWrap(true);
-    layout->addWidget(hint);
     plot_ = new ResponsePlotWidget;
     layout->addWidget(plot_, 1);
     auto* markerPanel = new QFrame;
@@ -419,10 +435,9 @@ void FrequencyResponseDialog::calculate()
             for (auto& sample : samples)
                 sample.s = {rf::inputReflection(document_, sample.frequencyMHz, sweep_.portOhms), 0, 0, 0};
         plot_->setResponse(plotSweep, std::move(samples), terminated_);
-        status_->setText(tr("%1 points; both ports %2 ohm. Component network only; "
-            "microstrip dielectric loss and measured blocks are included. Sweep controls take effect on Apply.")
+        status_->setText(tr("%1 points; both ports %2 ohm. Component network only.")
             .arg(sweep_.points).arg(sweep_.portOhms, 0, 'g', 7));
-        if (terminated_) status_->setText(tr("%1 points; input reference %2 ohm. Starting load included; S21/S22 not defined in this view.")
+        if (terminated_) status_->setText(tr("%1 points; input reference %2 ohm. Starting load included; no S21/S22.")
                                           .arg(sweep_.points).arg(sweep_.portOhms, 0, 'g', 7));
         if (singlePoint_) status_->setText(tr("Single measured frequency: %1 MHz. One point shown; no sweep or extrapolation.")
                                           .arg(range.first, 0, 'g', 9));
