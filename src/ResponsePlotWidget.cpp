@@ -126,8 +126,8 @@ void ResponsePlotWidget::setMagnitudeScale(bool automatic, double ceilingDb, dou
 {
     divisionDb_ = std::max(0.0, divisionDb);
     magnitudeAutoScale_ = automatic;
-    magnitudeCeilingDb_ = std::max(0.0, ceilingDb);
-    floorDb_ = automatic ? -100.0 : std::clamp(floorDb, -300.0, 0.0);
+    magnitudeCeilingDb_ = std::clamp(ceilingDb, 0.0, 150.0);
+    floorDb_ = automatic ? -100.0 : std::clamp(floorDb, -150.0, 0.0);
     setResponse(sweep_, samples_, onePort_);
 }
 

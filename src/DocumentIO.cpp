@@ -7,6 +7,7 @@
 #include <QJsonObject>
 #include <QSaveFile>
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
@@ -366,6 +367,10 @@ rf::Document fromJson(const QByteArray& data)
     d.magnitudeAutoScale = optionalBoolean(display, "magnitudeAutoScale", true);
     d.magnitudeCeilingDb = optionalNumber(display, "magnitudeCeilingDb", 0);
     d.magnitudeFloorDb = optionalNumber(display, "magnitudeFloorDb", -100);
+    // Files written before the limits were reduced to +-150 dB may hold 200/300 dB or -300 dB
+    // presets; bring them into range instead of refusing to open the file.
+    if (std::isfinite(d.magnitudeCeilingDb)) d.magnitudeCeilingDb = std::clamp(d.magnitudeCeilingDb, 0.0, 150.0);
+    if (std::isfinite(d.magnitudeFloorDb)) d.magnitudeFloorDb = std::clamp(d.magnitudeFloorDb, -150.0, 0.0);
     d.magnitudeDivisionDb = optionalNumber(display, "magnitudeDivisionDb", 0);
     d.s11Trajectory = optionalBoolean(display, "s11Trajectory", false);
     d.s22Trajectory = optionalBoolean(display, "s22Trajectory", false);

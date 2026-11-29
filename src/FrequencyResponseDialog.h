@@ -10,6 +10,7 @@ class QSpinBox;
 class FrequencySpinBox;
 class QComboBox;
 class QLabel;
+class QTimer;
 class ResponsePlotWidget;
 class QCheckBox;
 
@@ -48,6 +49,7 @@ private:
     void constrainSweep();
     void applyDisplayOptions();
     void syncDivisionControl();
+    void updateScaleLimits();
     rf::Document document_;
     rf::Sweep sweep_;
     FrequencySpinBox* start_;
@@ -60,8 +62,8 @@ private:
     QCheckBox* stabilityK_;
     QCheckBox* stabilityB1_;
     QCheckBox* magnitudeAuto_;
-    QComboBox* magnitudeCeiling_;
-    QComboBox* magnitudeFloor_;
+    QDoubleSpinBox* magnitudeCeiling_;
+    QDoubleSpinBox* magnitudeFloor_;
     QComboBox* magnitudeDivision_;
     QLabel* status_;
     QLabel* marker_;
@@ -71,4 +73,5 @@ private:
     bool singlePoint_ = false;
     bool updatingControls_ = false;
     bool divisionLocked_ = false;
+    QTimer* displayTimer_ = nullptr;
 };

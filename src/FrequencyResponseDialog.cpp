@@ -19,6 +19,7 @@
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QSpinBox>
+#include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
 #include <QWidgetAction>
@@ -36,6 +37,20 @@ QDoubleSpinBox* field(const QString& name, double value, QWidget* parent)
     spin->setRange(1e-9, 1e12);
     spin->setValue(value);
     spin->setKeyboardTracking(false);
+    return spin;
+}
+
+QDoubleSpinBox* decibelField(const QString& name, double minimum, double maximum, double value)
+{
+    auto* spin = new QDoubleSpinBox;
+    spin->setObjectName(name);
+    spin->setDecimals(0);
+    spin->setRange(minimum, maximum);
+    spin->setSingleStep(10);
+    spin->setSuffix(QStringLiteral(" dB"));
+    spin->setKeyboardTracking(false);
+    spin->setAccelerated(true);
+    spin->setValue(value);
     return spin;
 }
 
@@ -116,20 +131,15 @@ FrequencyResponseDialog::FrequencyResponseDialog(const rf::Document& document, Q
     magnitudeAuto_ = new QCheckBox(tr("Auto"));
     magnitudeAuto_->setObjectName("magnitudeAutoScale");
     magnitudeAuto_->setChecked(document_.magnitudeAutoScale);
-    magnitudeCeiling_ = new QComboBox;
-    magnitudeCeiling_->setObjectName("magnitudeCeiling");
-    for (const double db : {0.0, 10.0, 20.0, 50.0, 100.0, 200.0, 300.0})
-        magnitudeCeiling_->addItem(tr("%1 dB").arg(db, 0, 'g', 5), db);
-    magnitudeCeiling_->setCurrentIndex(
-        magnitudeCeiling_->findData(document_.magnitudeCeilingDb) < 0 ? 3
-        : magnitudeCeiling_->findData(document_.magnitudeCeilingDb));
-    magnitudeFloor_ = new QComboBox;
-    magnitudeFloor_->setObjectName("magnitudeFloor");
-    for (const double db : {0.0, -10.0, -20.0, -50.0, -100.0, -300.0})
-        magnitudeFloor_->addItem(tr("%1 dB").arg(db, 0, 'g', 5), db);
-    magnitudeFloor_->setCurrentIndex(
-        magnitudeFloor_->findData(document_.magnitudeFloorDb) < 0 ? 4
-        : magnitudeFloor_->findData(document_.magnitudeFloorDb));
+    magnitudeCeiling_ = decibelField("magnitudeCeiling", 0, 150, document_.magnitudeCeilingDb);
+    magnitudeFloor_ = decibelField("magnitudeFloor", -150, 0, document_.magnitudeFloorDb);
+    updateScaleLimits();
+    // Typing commits on Enter/focus loss, but arrows and the wheel change the value on every
+    // step. Each applied change is an undo entry, so wait for the value to settle first.
+    displayTimer_ = new QTimer(this);
+    displayTimer_->setSingleShot(true);
+    displayTimer_->setInterval(300);
+    connect(displayTimer_, &QTimer::timeout, this, [this] { applyDisplayOptions(); });
     // Reference text lives in a popup instead of permanently taking space above the plot.
     auto* helpButton = new QToolButton;
     helpButton->setObjectName("responseHelp");
@@ -209,8 +219,11 @@ FrequencyResponseDialog::FrequencyResponseDialog(const rf::Document& document, Q
     connect(stabilityK_, &QCheckBox::toggled, this, [this](bool) { applyDisplayOptions(); });
     connect(stabilityB1_, &QCheckBox::toggled, this, [this](bool) { applyDisplayOptions(); });
     connect(magnitudeAuto_, &QCheckBox::toggled, this, [this](bool) { applyDisplayOptions(); });
-    connect(magnitudeCeiling_, &QComboBox::currentIndexChanged, this, [this](int) { applyDisplayOptions(); });
-    connect(magnitudeFloor_, &QComboBox::currentIndexChanged, this, [this](int) { applyDisplayOptions(); });
+    for (auto* spin : {magnitudeCeiling_, magnitudeFloor_})
+        connect(spin, &QDoubleSpinBox::valueChanged, this, [this] {
+            updateScaleLimits();
+            displayTimer_->start();
+        });
     connect(magnitudeDivision_, &QComboBox::currentIndexChanged, this, [this](int) { applyDisplayOptions(); });
 
     layout->addLayout(controls);
@@ -293,17 +306,19 @@ void FrequencyResponseDialog::applyDisplayOptions()
     const bool k = !terminated_ && kPreference;
     const bool b1 = !terminated_ && b1Preference;
     const bool automatic = magnitudeAuto_->isChecked();
-    double ceiling = magnitudeCeiling_->currentData().toDouble();
-    double floor = magnitudeFloor_->currentData().toDouble();
+    displayTimer_->stop();  // a pending delayed apply is superseded by this one
+    double ceiling = magnitudeCeiling_->value();
+    double floor = magnitudeFloor_->value();
     // While locked (auto scale) the combo shows the plot's own choice, not a user value,
     // so the stored manual value is kept; it is restored when auto scale is switched off.
     const double division = (automatic || divisionLocked_)
         ? document_.magnitudeDivisionDb : magnitudeDivision_->currentData().toDouble();
     if (!automatic && floor >= ceiling) {
-        floor = std::max(-300.0, floor - 10.0);
-        const int floorIndex = magnitudeFloor_->findData(floor);
-        if (floorIndex >= 0) magnitudeFloor_->setCurrentIndex(floorIndex);
-        else floor = magnitudeFloor_->currentData().toDouble();
+        // updateScaleLimits() normally prevents this; keep the model valid regardless.
+        floor = std::max(-150.0, ceiling - 1);
+        const QSignalBlocker block(magnitudeFloor_);
+        magnitudeFloor_->setValue(floor);
+        floor = magnitudeFloor_->value();
     }
     magnitudeCeiling_->setEnabled(!automatic);
     magnitudeFloor_->setEnabled(!automatic);
@@ -319,6 +334,16 @@ void FrequencyResponseDialog::applyDisplayOptions()
     syncDivisionControl();
     emit displayOptionsChanged(gmaxPreference, kPreference, b1Preference,
                                automatic, ceiling, floor, division);
+}
+
+void FrequencyResponseDialog::updateScaleLimits()
+{
+    // The model requires 0 <= ceiling <= 150, -150 <= floor <= 0 and ceiling > floor. Since
+    // the ranges only meet at 0, forbid the two from both being 0 rather than reject later.
+    const QSignalBlocker ceilingBlock(magnitudeCeiling_);
+    const QSignalBlocker floorBlock(magnitudeFloor_);
+    magnitudeCeiling_->setMinimum(magnitudeFloor_->value() >= 0 ? 1 : 0);
+    magnitudeFloor_->setMaximum(magnitudeCeiling_->value() <= 0 ? -1 : 0);
 }
 
 void FrequencyResponseDialog::syncDivisionControl()
@@ -401,15 +426,14 @@ void FrequencyResponseDialog::setNetwork(const rf::Document& document)
         stabilityK_->setChecked(document_.stabilityK);
         stabilityB1_->setChecked(document_.stabilityB1);
         magnitudeAuto_->setChecked(document_.magnitudeAutoScale);
-        magnitudeCeiling_->setCurrentIndex(
-            magnitudeCeiling_->findData(document_.magnitudeCeilingDb) < 0 ? 3
-            : magnitudeCeiling_->findData(document_.magnitudeCeilingDb));
-        magnitudeFloor_->setCurrentIndex(
-            magnitudeFloor_->findData(document_.magnitudeFloorDb) < 0 ? 4
-            : magnitudeFloor_->findData(document_.magnitudeFloorDb));
+        magnitudeCeiling_->setMinimum(0);  // widen first; updateScaleLimits() narrows again
+        magnitudeFloor_->setMaximum(0);
+        magnitudeCeiling_->setValue(document_.magnitudeCeilingDb);
+        magnitudeFloor_->setValue(document_.magnitudeFloorDb);
         magnitudeCeiling_->setEnabled(!document_.magnitudeAutoScale);
         magnitudeFloor_->setEnabled(!document_.magnitudeAutoScale);
     }
+    updateScaleLimits();
     stabilityGmax_->setEnabled(!terminated_);
     stabilityK_->setEnabled(!terminated_);
     stabilityB1_->setEnabled(!terminated_);
