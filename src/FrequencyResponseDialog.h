@@ -32,7 +32,8 @@ public:
 signals:
     void frequencySelected(double frequencyMHz);
     void displayOptionsChanged(bool gmax, bool k, bool b1,
-                               bool automaticScale, double ceilingDb, double floorDb);
+                               bool automaticScale, double ceilingDb, double floorDb,
+                               double divisionDb);
     void sweepChanged(double startMHz, double stopMHz, int points,
                       bool logarithmic, double portOhms, bool terminated);
     void frequencyTuneRequested(int direction);
@@ -60,6 +61,7 @@ private:
     QCheckBox* magnitudeAuto_;
     QComboBox* magnitudeCeiling_;
     QComboBox* magnitudeFloor_;
+    QComboBox* magnitudeDivision_;
     QLabel* status_;
     QLabel* marker_;
     FrequencySpinBox* markerFrequency_;

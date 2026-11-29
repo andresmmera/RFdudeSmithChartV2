@@ -12,7 +12,7 @@ public:
     void setFocusBorderEnabled(bool enabled);
     void setResponse(const rf::Sweep& sweep, std::vector<rf::ResponseSample> samples, bool onePort = false);
     void setStabilityTraces(bool gmax, bool k, bool b1);
-    void setMagnitudeScale(bool automatic, double ceilingDb, double floorDb);
+    void setMagnitudeScale(bool automatic, double ceilingDb, double floorDb, double divisionDb = 0);
     void setMarker(double frequencyMHz);
     void clearMarker();
     const std::vector<rf::ResponseSample>& samples() const { return samples_; }
@@ -43,6 +43,7 @@ private:
     double ceilingDb_ = 0;
     double magnitudeCeilingDb_ = 0;
     double floorDb_ = -100;
+    double divisionDb_ = 0;
     double stabilityMinimum_ = -1;
     double stabilityMaximum_ = 5;
     bool magnitudeAutoScale_ = true;

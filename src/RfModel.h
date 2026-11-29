@@ -117,6 +117,7 @@ struct Document
     bool magnitudeAutoScale = true;
     double magnitudeCeilingDb = 0;
     double magnitudeFloorDb = -100;
+    double magnitudeDivisionDb = 0;  // dB per y-axis division; 0 = automatic (5 divisions)
     bool frequencyResponseConfigured = false;
     double frequencyResponseStartMHz = 100;
     double frequencyResponseStopMHz = 2000;

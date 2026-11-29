@@ -267,6 +267,7 @@ QByteArray toJson(const rf::Document& d)
                                {"magnitudeAutoScale", d.magnitudeAutoScale},
                                {"magnitudeCeilingDb", d.magnitudeCeilingDb},
                                {"magnitudeFloorDb", d.magnitudeFloorDb},
+                               {"magnitudeDivisionDb", d.magnitudeDivisionDb},
                                {"s11Trajectory", d.s11Trajectory},
                                {"s22Trajectory", d.s22Trajectory},
                                {"simpleTrajectories", d.simpleTrajectories},
@@ -365,6 +366,7 @@ rf::Document fromJson(const QByteArray& data)
     d.magnitudeAutoScale = optionalBoolean(display, "magnitudeAutoScale", true);
     d.magnitudeCeilingDb = optionalNumber(display, "magnitudeCeilingDb", 0);
     d.magnitudeFloorDb = optionalNumber(display, "magnitudeFloorDb", -100);
+    d.magnitudeDivisionDb = optionalNumber(display, "magnitudeDivisionDb", 0);
     d.s11Trajectory = optionalBoolean(display, "s11Trajectory", false);
     d.s22Trajectory = optionalBoolean(display, "s22Trajectory", false);
     d.simpleTrajectories = optionalBoolean(display, "simpleTrajectories", false);

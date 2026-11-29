@@ -100,8 +100,10 @@ void ResponsePlotWidget::setStabilityTraces(bool gmax, bool k, bool b1)
     setResponse(sweep_, samples_, onePort_);
 }
 
-void ResponsePlotWidget::setMagnitudeScale(bool automatic, double ceilingDb, double floorDb)
+void ResponsePlotWidget::setMagnitudeScale(bool automatic, double ceilingDb, double floorDb,
+                                           double divisionDb)
 {
+    divisionDb_ = std::max(0.0, divisionDb);
     magnitudeAutoScale_ = automatic;
     magnitudeCeilingDb_ = std::max(0.0, ceilingDb);
     floorDb_ = automatic ? -100.0 : std::clamp(floorDb, -300.0, 0.0);
@@ -260,16 +262,23 @@ void ResponsePlotWidget::paintEvent(QPaintEvent*)
                          Qt::AlignCenter, stabilityTitle);
         painter.restore();
     }
+    // A fixed dB/div replaces the five equal magnitude divisions, unless it would draw
+    // an unreadable number of lines. The right (K / B1) axis always keeps five divisions.
+    const double magnitudeRange = std::max(ceilingDb_ - floorDb_, 1.0);
+    const bool customDivision = divisionDb_ > 0 && magnitudeRange / divisionDb_ <= 40;
     for (int i = 0; i <= 5; ++i) {
         const double y = area.top() + i * area.height() / 5;
-        painter.setPen(QColor(220, 220, 220));
-        painter.drawLine(QPointF(area.left(), y), QPointF(area.right(), y));
-        painter.setPen(Qt::black);
-        painter.drawText(QRectF(22, y - 10, 44, 20), Qt::AlignRight | Qt::AlignVCenter,
-                         QString::number(std::lerp(ceilingDb_, floorDb_, i / 5.0), 'g', 4));
+        if (!customDivision) {
+            painter.setPen(QColor(220, 220, 220));
+            painter.drawLine(QPointF(area.left(), y), QPointF(area.right(), y));
+            painter.setPen(Qt::black);
+            painter.drawText(QRectF(22, y - 10, 44, 20), Qt::AlignRight | Qt::AlignVCenter,
+                             QString::number(std::lerp(ceilingDb_, floorDb_, i / 5.0), 'g', 4));
+        }
         if (showK_ || showB1_) {
             if (!onePort_) {
                 painter.setPen(Qt::black);
+                painter.drawLine(QPointF(area.right(), y), QPointF(area.right() + 4, y));
                 painter.drawText(QRectF(area.right() + 6, y - 10, 60, 20),
                                  Qt::AlignLeft | Qt::AlignVCenter,
                                  QString::number(std::lerp(stabilityMaximum_, stabilityMinimum_,
@@ -285,6 +294,18 @@ void ResponsePlotWidget::paintEvent(QPaintEvent*)
         painter.setPen(Qt::black);
         painter.drawText(QRectF(x - 45, area.bottom() + 6, 90, 18), Qt::AlignHCenter | Qt::AlignTop,
                          QString::number(f, 'g', 5));
+    }
+    if (customDivision) {
+        const int lines = static_cast<int>(std::floor(magnitudeRange / divisionDb_ + 1e-9));
+        for (int i = 0; i <= lines; ++i) {
+            const double value = ceilingDb_ - i * divisionDb_;
+            const double y = area.top() + (ceilingDb_ - value) / magnitudeRange * area.height();
+            painter.setPen(QColor(220, 220, 220));
+            painter.drawLine(QPointF(area.left(), y), QPointF(area.right(), y));
+            painter.setPen(Qt::black);
+            painter.drawText(QRectF(22, y - 10, 44, 20), Qt::AlignRight | Qt::AlignVCenter,
+                             QString::number(value, 'g', 4));
+        }
     }
     if (samples_.empty()) {
         painter.drawText(area, Qt::AlignCenter, tr("No response - apply a valid sweep."));

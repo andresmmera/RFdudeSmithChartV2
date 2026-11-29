@@ -660,7 +660,7 @@ void MainWindow::ensureFrequencyResponse()
         });
         connect(response_, &FrequencyResponseDialog::displayOptionsChanged, this,
                 [this](bool gmax, bool k, bool b1, bool automaticScale,
-                       double ceilingDb, double floorDb) {
+                       double ceilingDb, double floorDb, double divisionDb) {
                     change([=](rf::Document& d) {
                         d.stabilityGmax = gmax;
                         d.stabilityK = k;
@@ -668,6 +668,7 @@ void MainWindow::ensureFrequencyResponse()
                         d.magnitudeAutoScale = automaticScale;
                         d.magnitudeCeilingDb = ceilingDb;
                         d.magnitudeFloorDb = floorDb;
+                        d.magnitudeDivisionDb = divisionDb;
                     });
                 });
         connect(response_, &FrequencyResponseDialog::sweepChanged, this,
