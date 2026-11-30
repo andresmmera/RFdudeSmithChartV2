@@ -486,8 +486,12 @@ void FrequencyResponseDialog::setNetwork(const rf::Document& document)
         magnitudeAuto_->setChecked(document_.magnitudeAutoScale);
         magnitudeCeiling_->setMinimum(0);  // widen first; updateScaleLimits() narrows again
         magnitudeFloor_->setMaximum(0);
-        magnitudeCeiling_->setValue(document_.magnitudeCeilingDb);
-        magnitudeFloor_->setValue(document_.magnitudeFloorDb);
+        // A spin box edit that is still waiting to be applied must survive this refresh;
+        // overwriting it from the document would silently drop what the user just typed.
+        if (!displayTimer_->isActive()) {
+            magnitudeCeiling_->setValue(document_.magnitudeCeilingDb);
+            magnitudeFloor_->setValue(document_.magnitudeFloorDb);
+        }
         magnitudeAuto_->setEnabled(!document_.responseVswr);
         magnitudeCeiling_->setEnabled(!document_.magnitudeAutoScale && !document_.responseVswr);
         magnitudeFloor_->setEnabled(!document_.magnitudeAutoScale && !document_.responseVswr);
