@@ -341,16 +341,16 @@ private slots:
         dialog->findChild<QCheckBox*>("stabilityK")->setChecked(true);
         dialog->findChild<QCheckBox*>("stabilityB1")->setChecked(true);
         dialog->findChild<QCheckBox*>("magnitudeAutoScale")->setChecked(false);
-        dialog->findChild<QComboBox*>("magnitudeCeiling")->setCurrentIndex(
-            dialog->findChild<QComboBox*>("magnitudeCeiling")->findData(50));
-        dialog->findChild<QComboBox*>("magnitudeFloor")->setCurrentIndex(
-            dialog->findChild<QComboBox*>("magnitudeFloor")->findData(-50));
+        // Ceiling and floor are spin boxes (limited to +-150 dB) whose edits are applied once the
+        // value has settled, so wait for the document to follow.
+        dialog->findChild<QDoubleSpinBox*>("magnitudeCeiling")->setValue(50);
+        dialog->findChild<QDoubleSpinBox*>("magnitudeFloor")->setValue(-50);
         QVERIFY(window.document().stabilityGmax);
         QVERIFY(window.document().stabilityK);
         QVERIFY(window.document().stabilityB1);
         QVERIFY(!window.document().magnitudeAutoScale);
-        QCOMPARE(window.document().magnitudeCeilingDb, 50.0);
-        QCOMPARE(window.document().magnitudeFloorDb, -50.0);
+        QTRY_COMPARE(window.document().magnitudeCeilingDb, 50.0);
+        QTRY_COMPARE(window.document().magnitudeFloorDb, -50.0);
         dialog->findChild<QDoubleSpinBox*>("sweepStart")->setValue(100);
         dialog->findChild<QDoubleSpinBox*>("sweepStop")->setValue(4000);
         dialog->findChild<QDoubleSpinBox*>("sweepPorts")->setValue(75);
