@@ -139,9 +139,20 @@ QString measuredDescription(const rf::TouchstoneData& data)
         .arg(data.samples.size());
 }
 
-static QString componentDescriptionBase(const rf::Component& c)
+static QString componentDescriptionBase(const rf::Component& c, int decimals)
 {
-    const auto n = [](double value) { return QString::number(value, 'g', 7); };
+    // decimals < 0 keeps full precision (used for export and editing); otherwise the
+    // value is rounded to at most `decimals` places with trailing zeros removed.
+    const auto n = [decimals](double value) {
+        if (decimals < 0 || !std::isfinite(value)) return QString::number(value, 'g', 7);
+        auto text = QString::number(value, 'f', decimals);
+        if (text.contains('.')) {
+            while (text.endsWith('0')) text.chop(1);
+            if (text.endsWith('.')) text.chop(1);
+        }
+        if (text == "-0") text = "0";
+        return text;
+    };
     switch (c.kind) {
     case rf::Kind::Measured:
         return measuredDescription(c.measured);
@@ -180,9 +191,9 @@ static QString componentDescriptionBase(const rf::Component& c)
     throw std::invalid_argument("Unknown component type.");
 }
 
-QString componentDescription(const rf::Component& c)
+QString componentDescription(const rf::Component& c, int decimals)
 {
-    auto text = componentDescriptionBase(c);
+    auto text = componentDescriptionBase(c, decimals);
     if (rf::isTransmissionLine(c.kind) && c.tune == rf::Tune::Impedance)
         text += " (tune Z0)";
     return text;

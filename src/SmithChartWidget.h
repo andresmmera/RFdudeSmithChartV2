@@ -53,4 +53,4 @@ private:
     int wheelRemainder_ = 0;
 };
 
-QString impedanceText(const rf::Impedance& impedance, bool polar = false);
+QString impedanceText(const rf::Impedance& impedance, bool polar = false, int decimals = -1);
