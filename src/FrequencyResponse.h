@@ -2,6 +2,7 @@
 
 #include "RfModel.h"
 
+#include <cmath>
 #include <limits>
 
 namespace rf {
@@ -14,6 +15,15 @@ struct Sweep
     bool logarithmic = false;
     double portOhms = 50;
 };
+
+/// @brief Voltage standing-wave ratio of a reflection coefficient.
+/// Infinite for |Gamma| >= 1, which includes active (|Gamma| > 1) reflections.
+inline double vswr(Complex reflection)
+{
+    const double magnitude = std::abs(reflection);
+    return magnitude >= 1 - 1e-12 ? std::numeric_limits<double>::infinity()
+                                  : (1 + magnitude) / (1 - magnitude);
+}
 
 struct StabilityMetrics
 {

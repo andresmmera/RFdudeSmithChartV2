@@ -234,12 +234,14 @@ void validate(const Document& d)
         throw std::invalid_argument("Tuning step must be greater than 0 and less than 100 percent.");
     for (const double preset : d.frequencyPresets)
         positive(preset, "Frequency preset");
-    if (!std::isfinite(d.magnitudeFloorDb) || d.magnitudeFloorDb > 0 || d.magnitudeFloorDb < -300)
-        throw std::invalid_argument("Magnitude floor must be between -300 dB and 0 dB.");
-    if (!std::isfinite(d.magnitudeCeilingDb) || d.magnitudeCeilingDb < 0 || d.magnitudeCeilingDb > 300)
-        throw std::invalid_argument("Magnitude ceiling must be between 0 dB and 300 dB.");
+    if (!std::isfinite(d.magnitudeFloorDb) || d.magnitudeFloorDb > 0 || d.magnitudeFloorDb < -150)
+        throw std::invalid_argument("Magnitude floor must be between -150 dB and 0 dB.");
+    if (!std::isfinite(d.magnitudeCeilingDb) || d.magnitudeCeilingDb < 0 || d.magnitudeCeilingDb > 150)
+        throw std::invalid_argument("Magnitude ceiling must be between 0 dB and 150 dB.");
     if (!d.magnitudeAutoScale && d.magnitudeCeilingDb <= d.magnitudeFloorDb)
         throw std::invalid_argument("Magnitude ceiling must exceed the magnitude floor.");
+    if (!std::isfinite(d.magnitudeDivisionDb) || d.magnitudeDivisionDb < 0 || d.magnitudeDivisionDb > 300)
+        throw std::invalid_argument("Magnitude division must be between 0 dB (automatic) and 300 dB.");
     if (d.frequencyResponseConfigured) {
         positive(d.frequencyResponseStartMHz, "Frequency response start");
         positive(d.frequencyResponseStopMHz, "Frequency response stop");
