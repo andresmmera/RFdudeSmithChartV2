@@ -7,6 +7,7 @@
 #include <QJsonObject>
 #include <QSaveFile>
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
@@ -258,6 +259,9 @@ QByteArray toJson(const rf::Document& d)
         {"display", QJsonObject{{"admittance", d.admittance}, {"polar", d.polar},
                                {"qCurves", d.qCurves}, {"markers", d.markers},
                                {"vswrCircle", d.vswrCircle},
+                               {"showS11", d.showS11},
+                               {"showS21", d.showS21},
+                               {"showS22", d.showS22},
                                {"stabilityGmax", d.stabilityGmax},
                                {"stabilityK", d.stabilityK},
                                {"stabilityB1", d.stabilityB1},
@@ -267,6 +271,8 @@ QByteArray toJson(const rf::Document& d)
                                {"magnitudeAutoScale", d.magnitudeAutoScale},
                                {"magnitudeCeilingDb", d.magnitudeCeilingDb},
                                {"magnitudeFloorDb", d.magnitudeFloorDb},
+                               {"magnitudeDivisionDb", d.magnitudeDivisionDb},
+                               {"responseVswr", d.responseVswr},
                                {"s11Trajectory", d.s11Trajectory},
                                {"s22Trajectory", d.s22Trajectory},
                                {"simpleTrajectories", d.simpleTrajectories},
@@ -356,6 +362,9 @@ rf::Document fromJson(const QByteArray& data)
     d.qCurves = boolean(display, "qCurves");
     d.markers = boolean(display, "markers");
     d.vswrCircle = boolean(display, "vswrCircle");
+    d.showS11 = optionalBoolean(display, "showS11", true);
+    d.showS21 = optionalBoolean(display, "showS21", true);
+    d.showS22 = optionalBoolean(display, "showS22", true);
     d.stabilityGmax = optionalBoolean(display, "stabilityGmax", false);
     d.stabilityK = optionalBoolean(display, "stabilityK", false);
     d.stabilityB1 = optionalBoolean(display, "stabilityB1", false);
@@ -365,6 +374,12 @@ rf::Document fromJson(const QByteArray& data)
     d.magnitudeAutoScale = optionalBoolean(display, "magnitudeAutoScale", true);
     d.magnitudeCeilingDb = optionalNumber(display, "magnitudeCeilingDb", 0);
     d.magnitudeFloorDb = optionalNumber(display, "magnitudeFloorDb", -100);
+    // Files written before the limits were reduced to +-150 dB may hold 200/300 dB or -300 dB
+    // presets; bring them into range instead of refusing to open the file.
+    if (std::isfinite(d.magnitudeCeilingDb)) d.magnitudeCeilingDb = std::clamp(d.magnitudeCeilingDb, 0.0, 150.0);
+    if (std::isfinite(d.magnitudeFloorDb)) d.magnitudeFloorDb = std::clamp(d.magnitudeFloorDb, -150.0, 0.0);
+    d.magnitudeDivisionDb = optionalNumber(display, "magnitudeDivisionDb", 0);
+    d.responseVswr = optionalBoolean(display, "responseVswr", false);
     d.s11Trajectory = optionalBoolean(display, "s11Trajectory", false);
     d.s22Trajectory = optionalBoolean(display, "s22Trajectory", false);
     d.simpleTrajectories = optionalBoolean(display, "simpleTrajectories", false);

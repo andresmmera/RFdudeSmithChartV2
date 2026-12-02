@@ -11,12 +11,16 @@ public:
     explicit ResponsePlotWidget(QWidget* parent = nullptr);
     void setFocusBorderEnabled(bool enabled);
     void setResponse(const rf::Sweep& sweep, std::vector<rf::ResponseSample> samples, bool onePort = false);
+    void setVisibleTraces(bool s11, bool s21, bool s22);
+    /// @brief Plot VSWR (S11, S22) on a 1..N axis instead of dB. S21 and Gmax/MSG are not shown.
+    void setVswrMode(bool vswr);
     void setStabilityTraces(bool gmax, bool k, bool b1);
-    void setMagnitudeScale(bool automatic, double ceilingDb, double floorDb);
+    void setMagnitudeScale(bool automatic, double ceilingDb, double floorDb, double divisionDb = 0);
     void setMarker(double frequencyMHz);
     void clearMarker();
-    void setMarkerOverlay(QWidget* overlay);
     const std::vector<rf::ResponseSample>& samples() const { return samples_; }
+    /// @brief dB per magnitude grid division actually drawn (the automatic choice when auto scale is on)
+    double effectiveDivisionDb() const;
     QPointF pointForSample(double frequencyMHz, double decibels) const;
 
 signals:
@@ -31,7 +35,6 @@ protected:
     void mousePressEvent(QMouseEvent* event) override;
     void wheelEvent(QWheelEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
-    void resizeEvent(QResizeEvent* event) override;
 
 private:
     QRectF plotRect() const;
@@ -45,13 +48,24 @@ private:
     double ceilingDb_ = 0;
     double magnitudeCeilingDb_ = 0;
     double floorDb_ = -100;
+    double divisionDb_ = 0;
+    double floorSettingDb_ = -100;
+    bool vswrMode_ = false;
     double stabilityMinimum_ = -1;
     double stabilityMaximum_ = 5;
     bool magnitudeAutoScale_ = true;
+    bool traceVisible(int trace) const
+    {
+        if (vswrMode_ && trace == 1) return false;  // S21 has no VSWR
+        return trace == 0 ? showS11_ : trace == 1 ? showS21_ : showS22_;
+    }
+    double levelOf(rf::Complex value) const;
+    bool showS11_ = true;
+    bool showS21_ = true;
+    bool showS22_ = true;
     bool showGmax_ = false;
     bool showK_ = false;
     bool showB1_ = false;
     bool focusBorderEnabled_ = true;
     int wheelRemainder_ = 0;
-    QWidget* markerOverlay_ = nullptr;
 };

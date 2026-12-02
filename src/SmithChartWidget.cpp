@@ -13,21 +13,31 @@
 #include <numbers>
 
 namespace {
-QString numeric(double value)
-{
-    return QString::number(value, 'g', 7);
-}
+    QString numeric(double value)
+    {
+        return QString::number(value, 'g', 7);
+    }
+    QString numeric(double value, int decimals) {
+        if (decimals < 0 || !std::isfinite(value)) return numeric(value);
+        auto text = QString::number(value, 'f', decimals);
+        if (text.contains('.')) {
+            while (text.endsWith('0')) text.chop(1);
+            if (text.endsWith('.')) text.chop(1);
+        }
+        if (text == "-0") text = "0";
+        return text;
+    }
 }
 
-QString impedanceText(const rf::Impedance& z, bool polar)
+QString impedanceText(const rf::Impedance& z, bool polar, int decimals)
 {
     if (z.isOpen()) return QStringLiteral("Open circuit");
     const auto value = z.ohms();
     if (polar)
-        return QString("%1 ohm @ %2 deg").arg(numeric(std::abs(value)),
-            numeric(std::arg(value) * 180 / std::numbers::pi));
-    return QString("%1 %2 j%3 ohm").arg(numeric(value.real()),
-        value.imag() < 0 ? "-" : "+", numeric(std::abs(value.imag())));
+        return QString("%1 ohm @ %2 deg").arg(numeric(std::abs(value), decimals),
+                                              numeric(std::arg(value) * 180 / std::numbers::pi, decimals));
+    return QString("%1 %2 j%3 ohm").arg(numeric(value.real(), decimals),
+                                        value.imag() < 0 ? "-" : "+", numeric(std::abs(value.imag()), decimals));
 }
 
 SmithChartWidget::SmithChartWidget(QWidget* parent) : QWidget(parent)

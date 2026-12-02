@@ -21,5 +21,6 @@ std::optional<rf::Document> editSettings(QWidget* parent, const rf::Document& do
                                        const QString& focusField = {});
 
 /// @brief Returns a one-line summary of a component for lists, tooltips and exports.
-QString componentDescription(const rf::Component& component);
+/// @param decimals Maximum decimal places for values (trailing zeros trimmed); negative keeps full precision.
+QString componentDescription(const rf::Component& component, int decimals = -1);
 QString measuredDescription(const rf::TouchstoneData& data);

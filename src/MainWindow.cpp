@@ -580,17 +580,19 @@ void MainWindow::refresh()
         for (int row = 0; row < table_->rowCount(); ++row) {
             const auto& c = document_.components[static_cast<std::size_t>(row)];
             const QStringList values{QString::number(row + 1),
-                QString::fromStdString(rf::connectionName(c.connection)), componentDescription(c),
-                impedanceText(evaluation_.nodes[static_cast<std::size_t>(row + 1)], document_.polar)};
+                QString::fromStdString(rf::connectionName(c.connection)), componentDescription(c, 2),
+                impedanceText(evaluation_.nodes[static_cast<std::size_t>(row + 1)], document_.polar, 2)};
             for (int column = 0; column < 4; ++column) {
                 auto* item = table_->item(row, column);
+                // The component column is rounded for display; its tooltip keeps full precision.
+                const QString tip = column == 2 ? componentDescription(c) : values[column];
                 if (!item) {
                     item = new QTableWidgetItem(values[column]);
-                    item->setToolTip(values[column]);
+                    item->setToolTip(tip);
                     table_->setItem(row, column, item);
                 } else if (item->text() != values[column]) {
                     item->setText(values[column]);
-                    item->setToolTip(values[column]);
+                    item->setToolTip(tip);
                 }
             }
         }
@@ -660,14 +662,20 @@ void MainWindow::ensureFrequencyResponse()
         });
         connect(response_, &FrequencyResponseDialog::displayOptionsChanged, this,
                 [this](bool gmax, bool k, bool b1, bool automaticScale,
-                       double ceilingDb, double floorDb) {
+                       double ceilingDb, double floorDb, double divisionDb,
+                       bool s11, bool s21, bool s22, bool vswr) {
                     change([=](rf::Document& d) {
+                        d.responseVswr = vswr;
+                        d.showS11 = s11;
+                        d.showS21 = s21;
+                        d.showS22 = s22;
                         d.stabilityGmax = gmax;
                         d.stabilityK = k;
                         d.stabilityB1 = b1;
                         d.magnitudeAutoScale = automaticScale;
                         d.magnitudeCeilingDb = ceilingDb;
                         d.magnitudeFloorDb = floorDb;
+                        d.magnitudeDivisionDb = divisionDb;
                     });
                 });
         connect(response_, &FrequencyResponseDialog::sweepChanged, this,
