@@ -175,7 +175,7 @@ private slots:
         QCOMPARE(window.chartImage(), hiddenReport);
         QVERIFY(window.importTouchstone(onePort));
         QVERIFY(window.document().measuredLoad.has_value());
-        QCOMPARE(mode->currentIndex(), 1);
+        QCOMPARE(mode->currentIndex(), 2);
         const auto expected = rf::inputReflection(window.document(), 1000, 50);
         QVERIFY(std::abs(rf::evaluate(window.document()).nodes.back().reflection(50) - expected) < 1e-10);
         QVERIFY(response->findChild<QLabel*>("responseMarker")->text().contains("Terminated input S11"));
@@ -333,8 +333,24 @@ private slots:
         QCOMPARE(plot->minimumWidth(), 560);
         QCOMPARE(plot->minimumHeight(), 340);
         auto* mode = dialog->findChild<QComboBox*>("responseMode");
-        QCOMPARE(mode->currentIndex(), 1);  // default view is terminated S11
+        QCOMPARE(mode->currentIndex(), 2);  // default view is terminated S11
         mode->setCurrentIndex(0);           // the checks below use the two-port view
+        auto* s12 = dialog->findChild<QCheckBox*>("traceS12");
+        QVERIFY(s12);
+        QVERIFY(!s12->isChecked());
+        mode->setCurrentIndex(1);           // all-four preset
+        QVERIFY(s12->isChecked());
+        QVERIFY(s12->isEnabled());
+        QVERIFY(marker->text().contains("S12:"));
+        mode->setCurrentIndex(0);           // existing three-trace preset
+        QVERIFY(!s12->isChecked());
+        QVERIFY(!marker->text().contains("S12:"));
+        mode->setCurrentIndex(1);
+        dialog->findChild<QComboBox*>("responseYUnit")->setCurrentIndex(1);
+        QVERIFY(!s12->isEnabled());
+        dialog->findChild<QComboBox*>("responseYUnit")->setCurrentIndex(0);
+        QVERIFY(s12->isEnabled());
+        mode->setCurrentIndex(0);
         QCOMPARE(plot->samples().size(), std::size_t(401));
         QVERIFY(window.isModified());
         dialog->findChild<QCheckBox*>("stabilityGmax")->setChecked(true);
@@ -447,6 +463,7 @@ private slots:
         document.stabilityGmax = window.document().stabilityGmax;
         document.stabilityK = window.document().stabilityK;
         document.stabilityB1 = window.document().stabilityB1;
+        document.showS12 = window.document().showS12;
         document.magnitudeAutoScale = window.document().magnitudeAutoScale;
         document.magnitudeCeilingDb = window.document().magnitudeCeilingDb;
         document.magnitudeFloorDb = window.document().magnitudeFloorDb;

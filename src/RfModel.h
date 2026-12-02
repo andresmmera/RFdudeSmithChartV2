@@ -112,6 +112,7 @@ struct Document
     bool stabilityLoadCircle = false;
     bool stabilityUnstableShade = false;
     bool showS11 = true;  // frequency-response trace visibility
+    bool showS12 = false;
     bool showS21 = true;
     bool showS22 = true;
     bool stabilityGmax = false;

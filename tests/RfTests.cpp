@@ -438,6 +438,7 @@ private slots:
         d.selected = 0;
         d.admittance = d.qCurves = d.vswrCircle = d.polar = true;
         d.markers = false;
+        d.showS12 = true;
         d.stabilityGmax = d.stabilityK = d.stabilityB1 = true;
         d.magnitudeAutoScale = false;
         d.magnitudeCeilingDb = 50;

@@ -23,7 +23,7 @@ public:
 
     /// @brief Select the type of termination
     /// @param terminated: True for S11 only
-    ///                    False for S11/S21/S22
+    ///                    False for two-port traces
     void setTerminated(bool terminated);
     void setNetwork(const rf::Document& document);
     QImage responseImage();
@@ -34,7 +34,7 @@ signals:
     void frequencySelected(double frequencyMHz);
     void displayOptionsChanged(bool gmax, bool k, bool b1,
                                bool automaticScale, double ceilingDb, double floorDb,
-                               double divisionDb, bool s11, bool s21, bool s22, bool vswr);
+                               double divisionDb, bool s11, bool s12, bool s21, bool s22, bool vswr);
     void sweepChanged(double startMHz, double stopMHz, int points,
                       bool logarithmic, double portOhms, bool terminated);
     void frequencyTuneRequested(int direction);
@@ -60,6 +60,7 @@ private:
     QComboBox* scale_;
     QComboBox* mode_;
     QCheckBox* traceS11_;
+    QCheckBox* traceS12_;
     QCheckBox* traceS21_;
     QCheckBox* traceS22_;
     QCheckBox* stabilityGmax_;

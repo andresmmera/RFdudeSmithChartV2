@@ -124,15 +124,19 @@ FrequencyResponseDialog::FrequencyResponseDialog(const rf::Document& document, Q
     scale_->setCurrentIndex(sweep_.logarithmic ? 1 : 0);
     mode_ = new QComboBox;
     mode_->setObjectName("responseMode");
-    mode_->addItems({tr("Two-port (S11/S21/S22)"), tr("Terminated (S11 only)")});
-    mode_->setCurrentIndex(terminated_ ? 1 : 0);
-    const std::array<std::pair<QCheckBox**, const char*>, 3> traceBoxes{{
-        {&traceS11_, "S11"}, {&traceS21_, "S21"}, {&traceS22_, "S22"}}};
+    mode_->addItems({tr("Two-port (S11/S21/S22)"),
+                     tr("Two-port (S11/S12/S21/S22)"),
+                     tr("Terminated (S11 only)")});
+    mode_->setCurrentIndex(terminated_ ? 2 : document_.showS12 ? 1 : 0);
+    const std::array<std::pair<QCheckBox**, const char*>, 4> traceBoxes{{
+        {&traceS11_, "S11"}, {&traceS12_, "S12"},
+        {&traceS21_, "S21"}, {&traceS22_, "S22"}}};
     for (const auto& [box, name] : traceBoxes) {
         *box = new QCheckBox(QString::fromLatin1(name));
         (*box)->setObjectName(QStringLiteral("trace") + QString::fromLatin1(name));
     }
     traceS11_->setChecked(document_.showS11);
+    traceS12_->setChecked(document_.showS12);
     traceS21_->setChecked(document_.showS21);
     traceS22_->setChecked(document_.showS22);
     stabilityGmax_ = new QCheckBox(tr("Gmax / MSG"));
@@ -149,7 +153,7 @@ FrequencyResponseDialog::FrequencyResponseDialog(const rf::Document& document, Q
     yUnit_->addItems({tr("dB"), tr("VSWR")});
     yUnit_->setCurrentIndex(document_.responseVswr ? 1 : 0);
     yUnit_->setToolTip(tr("Vertical axis. VSWR shows S11 (and S22) on an automatic 1..N axis; "
-                          "S21 and Gmax/MSG are dB-only and are hidden."));
+                          "S12, S21 and Gmax/MSG are dB-only and are hidden."));
     magnitudeAuto_ = new QCheckBox(tr("Auto"));
     magnitudeAuto_->setObjectName("magnitudeAutoScale");
     magnitudeAuto_->setChecked(document_.magnitudeAutoScale);
@@ -176,7 +180,8 @@ FrequencyResponseDialog::FrequencyResponseDialog(const rf::Document& document, Q
         "Microstrip dielectric loss and measured blocks are included. Measured data uses complex "
         "linear interpolation, with no extrapolation.\n\n"
         "Click a frequency in the plot to update the Smith chart (undoable). Marker values are "
-        "calculated at the exact analysis frequency. S22 is dashed; coincident traces may overlap."));
+        "calculated at the exact analysis frequency. S12 is dash-dot, S22 is dashed; "
+        "coincident traces may overlap."));
     helpText->setObjectName("responseHelpText");
     helpText->setTextFormat(Qt::PlainText);
     helpText->setWordWrap(true);
@@ -215,6 +220,7 @@ FrequencyResponseDialog::FrequencyResponseDialog(const rf::Document& document, Q
     auto* traceStrip = new QHBoxLayout;
     traceStrip->addWidget(new QLabel(tr("Traces")));
     traceStrip->addWidget(traceS11_);
+    traceStrip->addWidget(traceS12_);
     traceStrip->addWidget(traceS21_);
     traceStrip->addWidget(traceS22_);
     traceStrip->addSpacing(12);
@@ -239,7 +245,7 @@ FrequencyResponseDialog::FrequencyResponseDialog(const rf::Document& document, Q
     connect(points_, &QSpinBox::valueChanged, this, [this] { autoApply(); });
     connect(scale_, &QComboBox::currentIndexChanged, this, [this] { autoApply(); });
     connect(mode_, &QComboBox::currentIndexChanged, this, [this] { autoApply(); });
-    for (auto* box : {traceS11_, traceS21_, traceS22_})
+    for (auto* box : {traceS11_, traceS12_, traceS21_, traceS22_})
         connect(box, &QCheckBox::toggled, this, [this](bool) { applyDisplayOptions(); });
     connect(stabilityGmax_, &QCheckBox::toggled, this, [this](bool) { applyDisplayOptions(); });
     connect(stabilityK_, &QCheckBox::toggled, this, [this](bool) { applyDisplayOptions(); });
@@ -312,7 +318,15 @@ void FrequencyResponseDialog::applySweep()
 {
     sweep_ = {start_->value(), stop_->value(), points_->value(),
               scale_->currentIndex() == 1, ports_->value()};
-    terminated_ = mode_->currentIndex() == 1;
+    const int mode = mode_->currentIndex();
+    terminated_ = mode == 2;
+    if (mode == 0) {
+        const QSignalBlocker s12Block(traceS12_);
+        traceS12_->setChecked(false);
+    } else if (mode == 1) {
+        const QSignalBlocker s12Block(traceS12_);
+        traceS12_->setChecked(true);
+    }
     applyDisplayOptions();
     updateTraceControls();
     calculate();
@@ -327,6 +341,7 @@ void FrequencyResponseDialog::applyDisplayOptions()
     const bool kPreference = stabilityK_->isChecked();
     const bool b1Preference = stabilityB1_->isChecked();
     const bool s11 = traceS11_->isChecked();
+    const bool s12 = traceS12_->isChecked();
     const bool s21 = traceS21_->isChecked();
     const bool s22 = traceS22_->isChecked();
     const bool gmax = !terminated_ && gmaxPreference;
@@ -354,6 +369,7 @@ void FrequencyResponseDialog::applyDisplayOptions()
     magnitudeFloor_->setEnabled(!automatic && !vswr);
     document_.responseVswr = vswr;
     document_.showS11 = s11;
+    document_.showS12 = s12;
     document_.showS21 = s21;
     document_.showS22 = s22;
     document_.stabilityGmax = gmaxPreference;
@@ -364,19 +380,24 @@ void FrequencyResponseDialog::applyDisplayOptions()
     document_.magnitudeFloorDb = floor;
     document_.magnitudeDivisionDb = division;
     plot_->setVswrMode(vswr);
-    plot_->setVisibleTraces(s11, s21, s22);
+    plot_->setVisibleTraces(s11, s12, s21, s22);
     plot_->setStabilityTraces(gmax, k, b1);
     updateTraceControls();
     plot_->setMagnitudeScale(automatic, ceiling, floor, division);
     syncDivisionControl();
+    if (!terminated_) {
+        const QSignalBlocker modeBlock(mode_);
+        mode_->setCurrentIndex(s12 ? 1 : 0);
+    }
     emit displayOptionsChanged(gmaxPreference, kPreference, b1Preference,
-                               automatic, ceiling, floor, division, s11, s21, s22, vswr);
+                               automatic, ceiling, floor, division, s11, s12, s21, s22, vswr);
 }
 
 void FrequencyResponseDialog::updateTraceControls()
 {
     const bool twoPort = !terminated_;
     const bool vswr = yUnit_->currentIndex() == 1;
+    traceS12_->setEnabled(twoPort && !vswr);   // S12 and S21 have no VSWR form
     traceS21_->setEnabled(twoPort && !vswr);   // S21 and Gmax/MSG have no VSWR form
     traceS22_->setEnabled(twoPort);
     stabilityGmax_->setEnabled(twoPort && !vswr);
@@ -459,7 +480,8 @@ void FrequencyResponseDialog::setNetwork(const rf::Document& document)
         points_->setValue(document_.frequencyResponsePoints);
         scale_->setCurrentIndex(document_.frequencyResponseLogarithmic ? 1 : 0);
         ports_->setValue(document_.frequencyResponsePortOhms);
-        mode_->setCurrentIndex(document_.frequencyResponseTerminated ? 1 : 0);
+        mode_->setCurrentIndex(document_.frequencyResponseTerminated ? 2
+                               : document_.showS12 ? 1 : 0);
         sweep_ = {document_.frequencyResponseStartMHz, document_.frequencyResponseStopMHz,
                   document_.frequencyResponsePoints, document_.frequencyResponseLogarithmic,
                   document_.frequencyResponsePortOhms};
@@ -468,6 +490,7 @@ void FrequencyResponseDialog::setNetwork(const rf::Document& document)
     {
         const QSignalBlocker unitBlock(yUnit_);
         const QSignalBlocker s11Block(traceS11_);
+        const QSignalBlocker s12Block(traceS12_);
         const QSignalBlocker s21Block(traceS21_);
         const QSignalBlocker s22Block(traceS22_);
         const QSignalBlocker gmaxBlock(stabilityGmax_);
@@ -478,6 +501,7 @@ void FrequencyResponseDialog::setNetwork(const rf::Document& document)
         const QSignalBlocker floorBlock(magnitudeFloor_);
         yUnit_->setCurrentIndex(document_.responseVswr ? 1 : 0);
         traceS11_->setChecked(document_.showS11);
+        traceS12_->setChecked(document_.showS12);
         traceS21_->setChecked(document_.showS21);
         traceS22_->setChecked(document_.showS22);
         stabilityGmax_->setChecked(document_.stabilityGmax);
@@ -499,7 +523,8 @@ void FrequencyResponseDialog::setNetwork(const rf::Document& document)
     updateScaleLimits();
     updateTraceControls();
     plot_->setVswrMode(document_.responseVswr);
-    plot_->setVisibleTraces(document_.showS11, document_.showS21, document_.showS22);
+    plot_->setVisibleTraces(document_.showS11, document_.showS12,
+                            document_.showS21, document_.showS22);
     plot_->setStabilityTraces(!terminated_ && document_.stabilityGmax,
                               !terminated_ && document_.stabilityK,
                               !terminated_ && document_.stabilityB1);
@@ -511,7 +536,7 @@ void FrequencyResponseDialog::setNetwork(const rf::Document& document)
     if (loadChanged && document.measuredLoad) {
         // A measured load only exists in the terminated view; removing it leaves the mode as is.
         terminated_ = true;
-        mode_->setCurrentIndex(1);
+        mode_->setCurrentIndex(2);
         updateTraceControls();
         plot_->setStabilityTraces(false, false, false);
     }
@@ -589,11 +614,22 @@ void FrequencyResponseDialog::updateMarker()
         const QSignalBlocker markerBlock(markerFrequency_);
         markerFrequency_->setValue(document_.frequencyMHz);
         plot_->setMarker(document_.frequencyMHz);
-        marker_->setText(tr("Analysis marker: %1 MHz%2\nS11: %3 dB (VSWR %6)     S21: %4 dB     S22: %5 dB (VSWR %7)")
+        const bool showS12 = !terminated_ && !document_.responseVswr && document_.showS12;
+        const QString analysisPrefix = tr("Analysis marker: %1 MHz%2\n")
             .arg(document_.frequencyMHz, 0, 'g', 9)
             .arg(document_.frequencyMHz < sweep_.startMHz || document_.frequencyMHz > sweep_.stopMHz
-                     ? tr(" (outside sweep)") : QString{})
-            .arg(magnitude(s.s11), magnitude(s.s21), magnitude(s.s22), vswrText(s.s11), vswrText(s.s22)));
+                 ? tr(" (outside sweep)") : QString{});
+        if (showS12) {
+            marker_->setText(analysisPrefix
+                + tr("S11: %1 dB (VSWR %2)     S12: %3 dB     S21: %4 dB     S22: %5 dB (VSWR %6)")
+                    .arg(magnitude(s.s11), vswrText(s.s11), magnitude(s.s12),
+                         magnitude(s.s21), magnitude(s.s22), vswrText(s.s22)));
+        } else if (!terminated_) {
+            marker_->setText(analysisPrefix
+                + tr("S11: %1 dB (VSWR %2)     S21: %3 dB     S22: %4 dB (VSWR %5)")
+                    .arg(magnitude(s.s11), vswrText(s.s11),
+                         magnitude(s.s21), magnitude(s.s22), vswrText(s.s22)));
+        }
         if (!terminated_
             && (document_.stabilityGmax || document_.stabilityK || document_.stabilityB1)) {
             const auto stability = rf::stabilityMetrics(s);
@@ -730,5 +766,5 @@ QImage FrequencyResponseDialog::responseImage()
 }
 
 void FrequencyResponseDialog::setTerminated(bool terminated){
-    mode_->setCurrentIndex(terminated ? 1 : 0);  // recalculates through autoApply()
+    mode_->setCurrentIndex(terminated ? 2 : (traceS12_->isChecked() ? 1 : 0));
 }

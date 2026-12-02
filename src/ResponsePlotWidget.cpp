@@ -75,6 +75,7 @@ void ResponsePlotWidget::setResponse(const rf::Sweep& sweep, std::vector<rf::Res
     for (const auto& sample : samples_) {
         // Only visible traces count towards the automatic ceiling.
         if (showS11_) maximum = std::max(maximum, db(sample.s.s11));
+        if (!onePort_ && showS12_) maximum = std::max(maximum, db(sample.s.s12));
         if (!onePort_ && showS21_) maximum = std::max(maximum, db(sample.s.s21));
         if (!onePort_ && showS22_) maximum = std::max(maximum, db(sample.s.s22));
         if (!onePort_ && showGmax_) {
@@ -139,9 +140,10 @@ double ResponsePlotWidget::effectiveDivisionDb() const
     return niceDivisionDb(range);
 }
 
-void ResponsePlotWidget::setVisibleTraces(bool s11, bool s21, bool s22)
+void ResponsePlotWidget::setVisibleTraces(bool s11, bool s12, bool s21, bool s22)
 {
     showS11_ = s11;
+    showS12_ = s12;
     showS21_ = s21;
     showS22_ = s22;
     setResponse(sweep_, samples_, onePort_);
@@ -266,8 +268,10 @@ void ResponsePlotWidget::paintEvent(QPaintEvent*)
         painter.setFont(font);
     }
     const auto area = plotRect();
-    const std::array<QColor, 3> colors{QColor(190, 45, 40), QColor(30, 95, 200), QColor(15, 120, 65)};
-    const std::array<QString, 3> names{"S11", "S21", "S22"};
+    const std::array<QColor, 4> colors{
+        QColor(190, 45, 40), QColor(111, 66, 193),
+        QColor(30, 95, 200), QColor(15, 120, 65)};
+    const std::array<QString, 4> names{"S11", "S12", "S21", "S22"};
     struct LegendEntry
     {
         QString name;
@@ -275,10 +279,11 @@ void ResponsePlotWidget::paintEvent(QPaintEvent*)
         Qt::PenStyle style;
     };
     std::vector<LegendEntry> legendEntries;
-    for (int i = 0; i < (onePort_ ? 1 : 3); ++i) {
+    for (int i = 0; i < (onePort_ ? 1 : 4); ++i) {
         if (!traceVisible(i)) continue;
         legendEntries.push_back({names[i], colors[i],
-                                 i == 2 ? Qt::DashLine : Qt::SolidLine});
+                                 i == 1 ? Qt::DashDotLine
+                                 : i == 3 ? Qt::DashLine : Qt::SolidLine});
     }
     const std::array<std::pair<bool, QColor>, 3> stabilityLegend{
         std::pair{showGmax_, QColor("#8a3fb4")},
@@ -379,23 +384,28 @@ void ResponsePlotWidget::paintEvent(QPaintEvent*)
     }
     painter.save();
     painter.setClipRect(area.adjusted(1, 1, -1, -1));
-    for (int trace = 0; trace < (onePort_ ? 1 : 3); ++trace) {
+    for (int trace = 0; trace < (onePort_ ? 1 : 4); ++trace) {
         if (!traceVisible(trace)) continue;
         QPainterPath path;
         bool first = true;
         for (const auto& sample : samples_) {
-            const auto value = trace == 0 ? sample.s.s11 : trace == 1 ? sample.s.s21 : sample.s.s22;
+            const auto value = trace == 0 ? sample.s.s11
+                : trace == 1 ? sample.s.s12
+                : trace == 2 ? sample.s.s21 : sample.s.s22;
             const auto point = pointForSample(sample.frequencyMHz, levelOf(value));
             if (first) path.moveTo(point);
             else path.lineTo(point);
             first = false;
         }
         painter.setPen(QPen(colors[trace], 1.8,
-                            trace == 2 ? Qt::DashLine : Qt::SolidLine));
+                            trace == 1 ? Qt::DashDotLine
+                            : trace == 3 ? Qt::DashLine : Qt::SolidLine));
         painter.drawPath(path);
         if (samples_.size() == 1) {
             const auto& s = samples_.front().s;
-            const auto value = trace == 0 ? s.s11 : trace == 1 ? s.s21 : s.s22;
+            const auto value = trace == 0 ? s.s11
+                : trace == 1 ? s.s12
+                : trace == 2 ? s.s21 : s.s22;
             painter.drawEllipse(pointForSample(samples_.front().frequencyMHz, levelOf(value)), 3, 3);
         }
     }
