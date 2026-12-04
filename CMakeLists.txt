@@ -78,6 +78,8 @@ add_library(rfui
     src/ResponsePlotWidget.h
     src/LtspiceExport.cpp
     src/LtspiceExport.h
+    src/QucsExport.cpp
+    src/QucsExport.h
     src/SynthesisDialogs.cpp
     src/SynthesisDialogs.h
     src/MainWindow.cpp

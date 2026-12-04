@@ -5,6 +5,7 @@
 #include "Editors.h"
 #include "FrequencyResponseDialog.h"
 #include "LtspiceExport.h"
+#include "QucsExport.h"
 #include "SmithChartWidget.h"
 #include "SchematicWidget.h"
 #include "SynthesisDialogs.h"
@@ -36,12 +37,17 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QDesktopServices>
+#include <QInputDialog>
+#include <QLineEdit>
 #include <QUrl>
 #include <QPainter>
 #include <QPushButton>
+#include <QSettings>
 #include <QSignalBlocker>
 #include <QSplitter>
 #include <QStatusBar>
+#include <QSaveFile>
+#include <QIODevice>
 #include <QTableWidget>
 #include <QTextDocument>
 #include <QToolBar>
@@ -338,9 +344,27 @@ void MainWindow::buildActions()
     action(file, tr("&Save"), QKeySequence::Save, "save", [this] { chooseSave(); });
     action(file, tr("Save &as..."), QKeySequence::SaveAs, "saveAs", [this] { chooseSave(true); });
     file->addSeparator();
-    action(file, tr("Export chart / schematic / response PNG..."), {}, "exportChart", [this] { exportChart(); });
-    action(file, tr("Export LTspice schematic..."), {}, "exportLtspice", [this] { exportLtspice(); });
+
+    // --- Export submenu ---
+    QMenu *exportMenu = file->addMenu(tr("&Export"));
+
+    // Report to PNG
+    action(exportMenu, tr("Report to PNG..."), {}, "exportChart", [this] { exportChart(); });
+
+    // Schematic to LTspice
+    action(exportMenu, tr("LTspice Schematic..."), {}, "exportLtspice", [this] { exportLtspice(); });
+
+    // --- Qucs-S submenu inside Export ---
+    QMenu *qucsMenu = exportMenu->addMenu(tr("Qucs-&S"));
+    action(qucsMenu, tr("Save file..."), {}, "exportQucs", [this] { exportQucs(); });
+    action(qucsMenu, tr("Copy to clipboard"), {}, "copyQucs", [this] { copyQucs(); });
+    action(qucsMenu, tr("Set Qucs-S version..."), {}, "qucsVersion",
+           [this] { chooseQucsVersion(); });
+
+    file->addSeparator();
     action(file, tr("&Quit"), QKeySequence::Quit, "quit", [this] { close(); });
+
+
     undoAction_ = action(edit, tr("&Undo"), QKeySequence::Undo, "undo", [this] { undo(); });
     redoAction_ = action(edit, tr("&Redo"), QKeySequence::Redo, "redo", [this] { redo(); });
     edit->addSeparator();
@@ -1290,5 +1314,83 @@ void MainWindow::exportLtspice()
         statusBar()->showMessage(tr("Exported %1").arg(path), 5000);
     } catch (const std::exception& e) {
         QMessageBox::critical(this, tr("LTspice export failed"), e.what());
+    }
+}
+
+
+namespace {
+const char qucsVersionKey[] = "qucs/version";
+}
+
+QString MainWindow::qucsVersion() const
+{
+    return QSettings().value(qucsVersionKey).toString();
+}
+
+bool MainWindow::chooseQucsVersion()
+{
+    // Qucs-S pastes clipboard text only when its header version equals its own version.
+    bool accepted = false;
+    const auto text = QInputDialog::getText(
+        this, tr("Qucs-S version"),
+        tr("Qucs-S only pastes clipboard text whose version matches its own exactly.\n"
+           "Enter the version shown in Qucs-S under Help > About (for example 25.1.2):"),
+        QLineEdit::Normal, qucsVersion(), &accepted).trimmed();
+    if (!accepted) return false;
+    if (!QRegularExpression("^[0-9]+(\\.[0-9]+){1,3}$").match(text).hasMatch()) {
+        QMessageBox::warning(this, tr("Qucs-S version"),
+                             tr("The version must be digits separated by dots, such as 25.1.2."));
+        return false;
+    }
+    QSettings().setValue(qucsVersionKey, text);
+    return true;
+}
+
+void MainWindow::showQucsNotes(const std::vector<std::string>& warnings)
+{
+    QStringList notes;
+    for (const auto& w : warnings) {
+        const auto note = QString::fromStdString(w);
+        if (!notes.contains(note)) notes << note;
+    }
+    if (!notes.isEmpty())
+        QMessageBox::information(this, tr("Qucs-S export notes"), notes.join("\n\n"));
+}
+
+void MainWindow::copyQucs()
+{
+    if (qucsVersion().isEmpty() && !chooseQucsVersion()) return;
+    try {
+        const auto result = qucs::clipboard(document_, qucsVersion().toStdString());
+        QGuiApplication::clipboard()->setText(QString::fromStdString(result.text));
+        statusBar()->showMessage(
+            tr("Network copied. In Qucs-S choose Edit > Paste, then click to place it."), 8000);
+        showQucsNotes(result.warnings);
+    } catch (const std::exception& e) {
+        QMessageBox::critical(this, tr("Qucs-S copy failed"), e.what());
+    }
+}
+
+void MainWindow::exportQucs()
+{
+    QFileDialog dialog(this, tr("Export Qucs-S schematic"), {}, tr("Qucs-S schematic (*.sch)"));
+    dialog.setAcceptMode(QFileDialog::AcceptSave);
+    dialog.setDefaultSuffix("sch");
+    dialog.selectFile("smith-network.sch");
+    if (dialog.exec() != QDialog::Accepted) return;
+    const auto path = dialog.selectedFiles().front();
+    try {
+        const auto version = qucsVersion().isEmpty() ? std::string(qucs::defaultFileVersion)
+                                                     : qucsVersion().toStdString();
+        const auto result = qucs::schematic(
+            document_, QFileInfo(path).completeBaseName().toStdString(), version);
+        const auto data = QByteArray::fromStdString(result.text);
+        QSaveFile file(path);
+        if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size() || !file.commit())
+            throw std::runtime_error(file.errorString().toStdString());
+        statusBar()->showMessage(tr("Exported %1").arg(path), 5000);
+        showQucsNotes(result.warnings);
+    } catch (const std::exception& e) {
+        QMessageBox::critical(this, tr("Qucs-S export failed"), e.what());
     }
 }
