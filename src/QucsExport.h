@@ -23,15 +23,17 @@ struct Export
 /// Qucs-S opens older schematic versions without complaint.
 inline constexpr const char* defaultFileVersion = "0.0.19";
 
-/// @brief Network only (components, wires and grounds of shunt branches), in the format that
-/// Qucs-S puts on its clipboard. No source, load or simulation is included, so that it can be
-/// pasted into an existing design.
+/// @brief The same content as schematic(), in the format that Qucs-S puts on its clipboard (no
+/// file properties), so that it can be pasted into an open schematic: source port, network,
+/// termination, S-parameter sweep, equations in dB and a display with the traces.
 ///
 /// Qucs-S refuses to paste text whose version differs from its own, so `qucsVersion` must be
 /// the exact version of the running Qucs-S (for example "25.1.2").
 Export clipboard(const rf::Document& document, const std::string& qucsVersion);
 
-/// @brief Complete schematic: source port, network, load and an S-parameter sweep.
+/// @brief Complete schematic: source port, network, termination and, below the circuit, an
+/// S-parameter sweep, equations (S11_dB, and S21_dB / S22_dB when the starting impedance is real)
+/// and a display. A real starting impedance becomes a second port.
 /// `baseName` is the file name without suffix; it names the dataset Qucs-S creates.
 Export schematic(const rf::Document& document, const std::string& baseName,
                  const std::string& qucsVersion = defaultFileVersion);

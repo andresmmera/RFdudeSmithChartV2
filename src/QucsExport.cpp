@@ -82,7 +82,9 @@ public:
     std::vector<std::string> components;
     std::vector<std::string> wires;
     std::vector<std::string> warnings;
-    int cx = originX; // end of the main line
+    std::vector<std::string> diagrams;
+    int cx = originX;  // end of the main line
+    int bottom = mainY; // lowest point of the circuit, text included
 
     void wire(int x1, int y1, int x2, int y2)
     {
@@ -90,6 +92,7 @@ public:
         if (x1 != x2 && y1 != y2)
             throw std::logic_error("Qucs-S wires must be horizontal or vertical.");
         if (x1 > x2 || y1 > y2) { std::swap(x1, x2); std::swap(y1, y2); }
+        bottom = std::max(bottom, y2);
         wires.push_back("<" + std::to_string(x1) + " " + std::to_string(y1) + " "
                         + std::to_string(x2) + " " + std::to_string(y2) + " \"\" 0 0 0 \"\">");
     }
@@ -106,15 +109,20 @@ public:
         std::string line = "<" + type + " " + name + " 1 " + std::to_string(x) + " "
             + std::to_string(y) + " " + std::to_string(textX) + " " + std::to_string(textY)
             + " 0 " + std::to_string(rotation);
-        for (const auto& p : props)
+        int lines = 1; // the name
+        for (const auto& p : props) {
             line += " \"" + p.value + "\" " + (p.visible ? "1" : "0");
+            if (p.visible) ++lines;
+        }
         components.push_back(line + ">");
+        bottom = std::max({bottom, y + 30, y + textY + 15 * lines});
     }
 
     void ground(int x, int y)
     {
         components.push_back("<GND * 1 " + std::to_string(x) + " " + std::to_string(y)
                              + " 0 0 0 0>");
+        bottom = std::max(bottom, y + 12);
     }
 
     // A lumped part centred on (x, y); vertical parts are rotated by 90 degrees.
@@ -336,30 +344,64 @@ std::string join(const std::vector<std::string>& lines)
 std::string body(const Builder& b)
 {
     return "<Components>\n" + join(b.components) + "</Components>\n<Wires>\n" + join(b.wires)
-        + "</Wires>\n<Diagrams>\n</Diagrams>\n<Paintings>\n</Paintings>\n";
+        + "</Wires>\n<Diagrams>\n" + join(b.diagrams) + "</Diagrams>\n<Paintings>\n</Paintings>\n";
 }
 
-}
-
-Export clipboard(const rf::Document& document, const std::string& qucsVersion)
+// The analysis block goes below the circuit: the S-parameter sweep, the equations that turn the
+// results into dB, and a display with one trace per equation.
+void addAnalysis(Builder& b, const rf::Document& document, bool twoPort)
 {
-    checkDocument(document);
-    checkVersion(qucsVersion);
-    if (document.components.empty())
-        throw std::invalid_argument("The network has no components to copy.");
-    Builder b;
-    // Free wire stubs at both ends give the pasted network two nodes to connect to.
-    b.extendTo(originX + lead);
-    b.network(document);
-    b.extendTo(b.cx + lead);
-    return {"<Qucs Schematic " + qucsVersion + ">\n" + body(b), std::move(b.warnings)};
+    // Frequency-response settings are used when configured; otherwise a band around the chart
+    // frequency.
+    double startHz = document.frequencyMHz * 0.5e6;
+    double stopHz = document.frequencyMHz * 1.5e6;
+    int points = 201;
+    bool logarithmic = false;
+    if (document.frequencyResponseConfigured
+        && document.frequencyResponseStopMHz > document.frequencyResponseStartMHz) {
+        startHz = document.frequencyResponseStartMHz * 1e6;
+        stopHz = document.frequencyResponseStopMHz * 1e6;
+        points = document.frequencyResponsePoints;
+        logarithmic = document.frequencyResponseLogarithmic;
+    }
+
+    const int y = (b.bottom + 100 + 9) / 10 * 10; // on the 10 px grid, below everything above
+    b.component(".SP", "SP1", originX + 60, y, 0, 74, 0,
+                {{logarithmic ? "log" : "lin", true}, {withUnit(startHz, "Hz"), true},
+                 {withUnit(stopHz, "Hz"), true}, {std::to_string(points), true}, {"no", false},
+                 {"1", false}, {"2", false}, {"no", false}, {"no", false}});
+
+    struct Trace { const char* name; const char* expression; const char* color; };
+    std::vector<Trace> traces = {{"S11_dB", "dB(S[1,1])", "#0000ff"}};
+    if (twoPort) {
+        traces.push_back({"S21_dB", "dB(S[2,1])", "#ff0000"});
+        traces.push_back({"S22_dB", "dB(S[2,2])", "#00aa00"});
+    }
+    std::vector<Prop> equations;
+    for (const auto& t : traces)
+        equations.push_back({std::string(t.name) + "=" + t.expression, true});
+    equations.push_back({"yes", false}); // Export: put the results into the dataset
+    b.component("Eqn", "Eqn1", originX + 330, y, -28, 15, 0, equations);
+
+    // Rectangular diagram; its position is the lower-left corner and it grows upwards.
+    const int width = 420;
+    const int height = 280;
+    const int top = y + 170;
+    std::string diagram = "<Rect " + std::to_string(originX) + " " + std::to_string(top + height)
+        + " " + std::to_string(width) + " " + std::to_string(height) + " 3 #c0c0c0 1 "
+        + (logarithmic ? "10" : "00") + " 1 " + plain(startHz) + " 1 " + plain(stopHz)
+        + " 1 -1 1 1 1 -1 1 1 315 0 225 \"frequency, Hz\" \"dB\" \"\">";
+    b.diagrams.push_back(diagram);
+    for (const auto& t : traces)
+        b.diagrams.push_back(std::string("<\"") + t.name + "\" " + t.color + " 0 3 0 0 0>");
+    b.diagrams.push_back("</Rect>");
 }
 
-Export schematic(const rf::Document& document, const std::string& baseName,
-                 const std::string& qucsVersion)
+// Source port, network, termination and analysis. A real, positive starting impedance becomes a
+// second port with that impedance, which gives S21 and S22; a complex one is realized with R
+// and one L or C and only S11 is calculated.
+Builder testBench(const rf::Document& document)
 {
-    checkDocument(document);
-    checkVersion(qucsVersion);
     const double frequencyHz = document.frequencyMHz * 1e6;
     Builder b;
 
@@ -373,41 +415,52 @@ Export schematic(const rf::Document& document, const std::string& baseName,
     b.network(document);
     b.extendTo(b.cx + lead);
 
-    // Load: the starting impedance as R in series with one L or C, exact at the chart frequency.
-    std::vector<Lumped> load;
-    if (document.startOhms.real() > 0)
-        load.push_back({'R', "Rload", document.startOhms.real()});
+    const double resistance = document.startOhms.real();
     const double reactance = document.startOhms.imag();
-    if (reactance != 0) {
-        const double omega = 2 * std::numbers::pi * frequencyHz;
-        load.push_back(reactance > 0 ? Lumped{'L', "Lload", reactance / omega}
-                                     : Lumped{'C', "Cload", -1 / (omega * reactance)});
-        b.warnings.push_back("The reactive part of the starting impedance is realized with one L or C, exact only at "
-                             + plain(document.frequencyMHz) + " MHz.");
+    const bool port2 = reactance == 0 && resistance > 0;
+    if (port2) {
+        b.component("Pac", "P2", b.cx, mainY + 30, 18, -26, 1,
+                    {{"2", true}, {withUnit(resistance, "Ohm"), true}, {"0 dBm", false},
+                     {withUnit(frequencyHz, "Hz"), false}, {"26.85", false}});
+        b.ground(b.cx, mainY + 60);
+    } else {
+        std::vector<Lumped> load;
+        if (resistance > 0) load.push_back({'R', "Rload", resistance});
+        if (reactance != 0) {
+            const double omega = 2 * std::numbers::pi * frequencyHz;
+            load.push_back(reactance > 0 ? Lumped{'L', "Lload", reactance / omega}
+                                         : Lumped{'C', "Cload", -1 / (omega * reactance)});
+            b.warnings.push_back(
+                "The starting impedance is complex, so it is realized with R and one L or C, exact only at "
+                + plain(document.frequencyMHz) + " MHz, and only S11 is calculated. A real starting "
+                "impedance would also give S21 and S22.");
+        }
+        if (load.empty()) b.ground(b.cx, mainY);
+        else b.shuntChain(load, false);
     }
-    if (load.empty()) b.ground(b.cx, mainY);
-    else b.shuntChain(load, false);
+    addAnalysis(b, document, port2);
+    return b;
+}
 
-    // S-parameter sweep. The frequency-response settings are used when configured; otherwise a
-    // band around the chart frequency.
-    double startHz = document.frequencyMHz * 0.5e6;
-    double stopHz = document.frequencyMHz * 1.5e6;
-    int points = 201;
-    bool logarithmic = false;
-    if (document.frequencyResponseConfigured
-        && document.frequencyResponseStopMHz > document.frequencyResponseStartMHz) {
-        startHz = document.frequencyResponseStartMHz * 1e6;
-        stopHz = document.frequencyResponseStopMHz * 1e6;
-        points = document.frequencyResponsePoints;
-        logarithmic = document.frequencyResponseLogarithmic;
-    }
-    b.component(".SP", "SP1", originX + 150, 90, 0, 66, 0,
-                {{logarithmic ? "log" : "lin", true}, {withUnit(startHz, "Hz"), true},
-                 {withUnit(stopHz, "Hz"), true}, {std::to_string(points), true}, {"no", false}});
+}
 
+Export clipboard(const rf::Document& document, const std::string& qucsVersion)
+{
+    checkDocument(document);
+    checkVersion(qucsVersion);
+    auto b = testBench(document);
+    return {"<Qucs Schematic " + qucsVersion + ">\n" + body(b), std::move(b.warnings)};
+}
+
+Export schematic(const rf::Document& document, const std::string& baseName,
+                 const std::string& qucsVersion)
+{
+    checkDocument(document);
+    checkVersion(qucsVersion);
+    auto b = testBench(document);
     const auto base = safeName(baseName);
     std::string text = "<Qucs Schematic " + qucsVersion + ">\n<Properties>\n"
-        "  <View=0,0,1200,800,1,0,0>\n  <Grid=10,10,1>\n"
+        "  <View=0,0,1200,1200,1,0,0>\n  <Grid=10,10,1>\n"
         "  <DataSet=" + base + ".dat>\n  <DataDisplay=" + base + ".dpl>\n  <OpenDisplay=1>\n"
         "  <Script=" + base + ".m>\n  <RunScript=0>\n  <showFrame=0>\n"
         "  <FrameText0=" + sanitized(document.title) + ">\n  <FrameText1=Drawn By:>\n"
