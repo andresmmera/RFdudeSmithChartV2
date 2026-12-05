@@ -33,6 +33,17 @@ constexpr int mainY = 200;
 constexpr int lead = 40;    // wire before a series part
 constexpr int branch = 100; // main-line advance after a shunt branch
 
+// Analysis block, below the circuit. The display is aligned with the row formed by the sweep and
+// equations blocks; the half width / reach are the approximate sizes of those blocks in Qucs-S.
+constexpr int sweepX = originX;
+constexpr int equationsX = originX + 200;
+constexpr int equationsReach = 110;
+constexpr int plotGap = 70; // between the equations block and the display
+constexpr int plotWidth = 430;
+constexpr int plotHeight = 280;
+constexpr int plotMinDb = -50;
+constexpr int plotMaxDb = 5;
+
 std::string plain(double value, int digits = 8)
 {
     if (!std::isfinite(value))
@@ -45,7 +56,28 @@ std::string plain(double value, int digits = 8)
 
 // SI prefix form such as "3.1830989 pF". Qucs reads 'm' as milli and 'M' as mega, so a bare
 // "m" unit is never produced (see lengthMm).
-std::string withUnit(double value, const std::string& unit)
+// Fixed-point text with at most `decimals` places and no trailing zeros ("3.50" -> "3.5").
+std::string fixed(double value, int decimals)
+{
+    std::ostringstream out;
+    out.imbue(std::locale::classic());
+    out << std::fixed << std::setprecision(decimals) << value;
+    auto text = out.str();
+    if (text.find('.') != std::string::npos) {
+        while (text.back() == '0') text.pop_back();
+        if (text.back() == '.') text.pop_back();
+    }
+    return text == "-0" ? "0" : text;
+}
+
+// A number for a Qucs property: 8 significant digits, or at most `decimals` places when
+// `decimals` is not negative.
+std::string number(double value, int decimals)
+{
+    return decimals < 0 ? plain(value) : fixed(value, decimals);
+}
+
+std::string withUnit(double value, const std::string& unit, int decimals = -1)
 {
     if (!std::isfinite(value) || value <= 0)
         throw std::invalid_argument("A Qucs-S element value is too small to represent.");
@@ -54,13 +86,13 @@ std::string withUnit(double value, const std::string& unit)
                                    {1e-3, "m"}, {1e-6, "u"}, {1e-9, "n"}, {1e-12, "p"}, {1e-15, "f"}};
     for (const auto& p : table)
         if (value >= p.scale * (1 - 1e-12))
-            return plain(value / p.scale) + " " + p.name + unit;
-    return plain(value * 1e15) + " f" + unit;
+            return number(value / p.scale, decimals) + " " + p.name + unit;
+    return number(value * 1e15, decimals) + " f" + unit;
 }
 
-std::string lengthMm(double meters)
+std::string lengthMm(double meters, int decimals)
 {
-    return plain(meters * 1e3) + " mm";
+    return number(meters * 1e3, decimals) + " mm";
 }
 
 struct Prop
@@ -83,6 +115,7 @@ public:
     std::vector<std::string> wires;
     std::vector<std::string> warnings;
     std::vector<std::string> diagrams;
+    int decimals = 2; // places shown for element values; negative keeps full precision
     int cx = originX;  // end of the main line
     int bottom = mainY; // lowest point of the circuit, text included
 
@@ -133,21 +166,22 @@ public:
         const int rotation = vertical ? 1 : 0;
         if (part.kind == 'R')
             component("R", part.name, x, y, textX, textY, rotation,
-                      {{withUnit(part.value, "Ohm"), true}, {"26.85", false}, {"0.0", false},
+                      {{withUnit(part.value, "Ohm", decimals), true}, {"26.85", false}, {"0.0", false},
                        {"0.0", false}, {"26.85", false}, {"european", false}});
         else if (part.kind == 'L')
             component("L", part.name, x, y, textX, textY, rotation,
-                      {{withUnit(part.value, "H"), true}, {"", false}});
+                      {{withUnit(part.value, "H", decimals), true}, {"", false}});
         else
             component("C", part.name, x, y, textX, textY, rotation,
-                      {{withUnit(part.value, "F"), true}, {"", false}, {"neutral", false}});
+                      {{withUnit(part.value, "F", decimals), true}, {"", false}, {"neutral", false}});
     }
 
     void transmissionLine(const std::string& name, double ohms, double lengthMeters, int x, int y,
                           bool vertical)
     {
         component("TLIN", name, x, y, vertical ? 15 : -26, vertical ? -26 : 20, vertical ? 1 : 0,
-                  {{withUnit(ohms, "Ohm"), true}, {lengthMm(lengthMeters), true}, {"0 dB", false},
+                  {{withUnit(ohms, "Ohm", decimals), true}, {lengthMm(lengthMeters, decimals), true},
+                   {"0 dB", false},
                    {"26.85", false}});
     }
 
@@ -242,7 +276,7 @@ public:
         const int x = cx + 30;
         // Primary (ports 1 and 4) faces the source; T = V(source side) / V(load side).
         component("Tr", "Tr" + std::to_string(index), x, mainY + 30, -26, 80, 0,
-                  {{plain(c.turnsRatio, 10), true}});
+                  {{number(c.turnsRatio, decimals), true}});
         ground(x - 30, mainY + 60);
         ground(x + 30, mainY + 60);
         cx += 60;
@@ -366,7 +400,7 @@ void addAnalysis(Builder& b, const rf::Document& document, bool twoPort)
     }
 
     const int y = (b.bottom + 100 + 9) / 10 * 10; // on the 10 px grid, below everything above
-    b.component(".SP", "SP1", originX + 60, y, 0, 74, 0,
+    b.component(".SP", "SP1", sweepX, y, 0, 74, 0,
                 {{logarithmic ? "log" : "lin", true}, {withUnit(startHz, "Hz"), true},
                  {withUnit(stopHz, "Hz"), true}, {std::to_string(points), true}, {"no", false},
                  {"1", false}, {"2", false}, {"no", false}, {"no", false}});
@@ -381,16 +415,23 @@ void addAnalysis(Builder& b, const rf::Document& document, bool twoPort)
     for (const auto& t : traces)
         equations.push_back({std::string(t.name) + "=" + t.expression, true});
     equations.push_back({"yes", false}); // Export: put the results into the dataset
-    b.component("Eqn", "Eqn1", originX + 330, y, -28, 15, 0, equations);
+    b.component("Eqn", "Eqn1", equationsX, y, -28, 15, 0, equations);
 
-    // Rectangular diagram; its position is the lower-left corner and it grows upwards.
-    const int width = 420;
-    const int height = 280;
-    const int top = y + 170;
-    std::string diagram = "<Rect " + std::to_string(originX) + " " + std::to_string(top + height)
+    // Rectangular diagram; its position is the lower-left corner and it grows upwards. It spans
+    // the same width as the sweep and equations blocks above it: its left edge is the left edge of
+    // the sweep block and its right edge the right edge of the equations.
+    // Rectangular diagram; its position is the lower-left corner and it grows upwards. It is
+    // placed to the right of the equations block, with its top edge on the row of the sweep and
+    // equations blocks.
+    const int left = equationsX + equationsReach + plotGap;
+    const int width = plotWidth;
+    const int height = plotHeight;
+    const int top = y;
+    std::string diagram = "<Rect " + std::to_string(left) + " " + std::to_string(top + height)
         + " " + std::to_string(width) + " " + std::to_string(height) + " 3 #c0c0c0 1 "
         + (logarithmic ? "10" : "00") + " 1 " + plain(startHz) + " 1 " + plain(stopHz)
-        + " 1 -1 1 1 1 -1 1 1 315 0 225 \"frequency, Hz\" \"dB\" \"\">";
+        + " 0 " + std::to_string(plotMinDb) + " 5 " + std::to_string(plotMaxDb)
+        + " 1 -1 1 1 315 0 225 \"frequency, Hz\" \"\" \"\">";
     b.diagrams.push_back(diagram);
     for (const auto& t : traces)
         b.diagrams.push_back(std::string("<\"") + t.name + "\" " + t.color + " 0 3 0 0 0>");
@@ -400,15 +441,16 @@ void addAnalysis(Builder& b, const rf::Document& document, bool twoPort)
 // Source port, network, termination and analysis. A real, positive starting impedance becomes a
 // second port with that impedance, which gives S21 and S22; a complex one is realized with R
 // and one L or C and only S11 is calculated.
-Builder testBench(const rf::Document& document)
+Builder testBench(const rf::Document& document, int decimals)
 {
     const double frequencyHz = document.frequencyMHz * 1e6;
     Builder b;
+    b.decimals = decimals;
 
     // Source: a Qucs power port (Num=1) with the chart reference impedance, vertical, with its
     // second terminal grounded.
     b.component("Pac", "P1", originX, mainY + 30, 18, -26, 1,
-                {{"1", true}, {withUnit(document.referenceOhms, "Ohm"), true}, {"0 dBm", false},
+                {{"1", true}, {withUnit(document.referenceOhms, "Ohm", decimals), true}, {"0 dBm", false},
                  {withUnit(frequencyHz, "Hz"), false}, {"26.85", false}});
     b.ground(originX, mainY + 60);
     b.extendTo(originX + lead);
@@ -420,7 +462,7 @@ Builder testBench(const rf::Document& document)
     const bool port2 = reactance == 0 && resistance > 0;
     if (port2) {
         b.component("Pac", "P2", b.cx, mainY + 30, 18, -26, 1,
-                    {{"2", true}, {withUnit(resistance, "Ohm"), true}, {"0 dBm", false},
+                    {{"2", true}, {withUnit(resistance, "Ohm", decimals), true}, {"0 dBm", false},
                      {withUnit(frequencyHz, "Hz"), false}, {"26.85", false}});
         b.ground(b.cx, mainY + 60);
     } else {
@@ -444,20 +486,20 @@ Builder testBench(const rf::Document& document)
 
 }
 
-Export clipboard(const rf::Document& document, const std::string& qucsVersion)
+Export clipboard(const rf::Document& document, const std::string& qucsVersion, int decimals)
 {
     checkDocument(document);
     checkVersion(qucsVersion);
-    auto b = testBench(document);
+    auto b = testBench(document, decimals);
     return {"<Qucs Schematic " + qucsVersion + ">\n" + body(b), std::move(b.warnings)};
 }
 
 Export schematic(const rf::Document& document, const std::string& baseName,
-                 const std::string& qucsVersion)
+                 const std::string& qucsVersion, int decimals)
 {
     checkDocument(document);
     checkVersion(qucsVersion);
-    auto b = testBench(document);
+    auto b = testBench(document, decimals);
     const auto base = safeName(baseName);
     std::string text = "<Qucs Schematic " + qucsVersion + ">\n<Properties>\n"
         "  <View=0,0,1200,1200,1,0,0>\n  <Grid=10,10,1>\n"
