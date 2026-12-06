@@ -75,8 +75,6 @@ private:
 
     void exportQucs();
     void copyQucs();
-    bool chooseQucsVersion();
-    QString qucsVersion() const;
     void showQucsNotes(const std::vector<std::string>& warnings);
 
     void showFrequencyResponse();

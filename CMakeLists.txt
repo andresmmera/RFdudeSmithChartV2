@@ -28,6 +28,12 @@ find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets Network)
 
 qt_standard_project_setup()
 
+# Version of Qucs-S written in the clipboard export. Qucs-S only pastes clipboard text whose
+# version equals its own. cmake/RfdudeQucsSVersion.cmake reads ../VERSION (built inside the
+# Qucs-S tree), else downloads the VERSION of the Qucs-S "current" branch, else uses a fallback.
+list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
+include(RfdudeQucsSVersion)
+
 set(RFDUDE_BUILD_TAG "" CACHE STRING "Public build/release tag embedded in the executable")
 if(NOT RFDUDE_BUILD_TAG)
     if(DEFINED ENV{RFDUDE_BUILD_TAG})
@@ -93,6 +99,7 @@ target_link_libraries(rfui PUBLIC rfcore Qt6::Widgets Qt6::Network)
 target_compile_definitions(rfui PRIVATE
     RFDUDE_BUILD_TAG="${RFDUDE_BUILD_TAG}"
     RFDUDE_APP_VERSION="${PROJECT_VERSION}"
+    RFDUDE_QUCS_S_VERSION="${RFDUDE_QUCS_S_VERSION_RESOLVED}"
 )
 
 qt_add_executable(RFdudeSmithChartV2 src/main.cpp src/application.qrc)

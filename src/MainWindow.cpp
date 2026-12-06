@@ -37,12 +37,9 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QDesktopServices>
-#include <QInputDialog>
-#include <QLineEdit>
 #include <QUrl>
 #include <QPainter>
 #include <QPushButton>
-#include <QSettings>
 #include <QSignalBlocker>
 #include <QSplitter>
 #include <QStatusBar>
@@ -358,8 +355,6 @@ void MainWindow::buildActions()
     QMenu *qucsMenu = exportMenu->addMenu(tr("Qucs-&S"));
     action(qucsMenu, tr("Save file..."), {}, "exportQucs", [this] { exportQucs(); });
     action(qucsMenu, tr("Copy to clipboard"), {}, "copyQucs", [this] { copyQucs(); });
-    action(qucsMenu, tr("Set Qucs-S version..."), {}, "qucsVersion",
-           [this] { chooseQucsVersion(); });
 
     file->addSeparator();
     action(file, tr("&Quit"), QKeySequence::Quit, "quit", [this] { close(); });
@@ -1319,31 +1314,12 @@ void MainWindow::exportLtspice()
 
 
 namespace {
-const char qucsVersionKey[] = "qucs/version";
-}
-
-QString MainWindow::qucsVersion() const
-{
-    return QSettings().value(qucsVersionKey).toString();
-}
-
-bool MainWindow::chooseQucsVersion()
-{
-    // Qucs-S pastes clipboard text only when its header version equals its own version.
-    bool accepted = false;
-    const auto text = QInputDialog::getText(
-        this, tr("Qucs-S version"),
-        tr("Qucs-S only pastes clipboard text whose version matches its own exactly.\n"
-           "Enter the version shown in Qucs-S under Help > About (for example 25.1.2):"),
-        QLineEdit::Normal, qucsVersion(), &accepted).trimmed();
-    if (!accepted) return false;
-    if (!QRegularExpression("^[0-9]+(\\.[0-9]+){1,3}$").match(text).hasMatch()) {
-        QMessageBox::warning(this, tr("Qucs-S version"),
-                             tr("The version must be digits separated by dots, such as 25.1.2."));
-        return false;
-    }
-    QSettings().setValue(qucsVersionKey, text);
-    return true;
+// Version of Qucs-S written in the clipboard text. Qucs-S only pastes text whose version equals
+// its own; CMake sets this to the latest Qucs-S release (see RFDUDE_QUCS_S_VERSION).
+#ifndef RFDUDE_QUCS_S_VERSION
+#define RFDUDE_QUCS_S_VERSION "26.2.0"
+#endif
+const char qucsClipboardVersion[] = RFDUDE_QUCS_S_VERSION;
 }
 
 void MainWindow::showQucsNotes(const std::vector<std::string>& warnings)
@@ -1359,12 +1335,13 @@ void MainWindow::showQucsNotes(const std::vector<std::string>& warnings)
 
 void MainWindow::copyQucs()
 {
-    if (qucsVersion().isEmpty() && !chooseQucsVersion()) return;
     try {
-        const auto result = qucs::clipboard(document_, qucsVersion().toStdString());
+        const auto result = qucs::clipboard(document_, qucsClipboardVersion);
         QGuiApplication::clipboard()->setText(QString::fromStdString(result.text));
         statusBar()->showMessage(
-            tr("Network copied. In Qucs-S choose Edit > Paste, then click to place it."), 8000);
+            tr("Copied for Qucs-S %1. In Qucs-S choose Edit > Paste, then click to place it. "
+               "If Qucs-S reports a wrong document version, use Export > Qucs-S > Save file.")
+                .arg(QString::fromLatin1(qucsClipboardVersion)), 12000);
         showQucsNotes(result.warnings);
     } catch (const std::exception& e) {
         QMessageBox::critical(this, tr("Qucs-S copy failed"), e.what());
@@ -1380,10 +1357,8 @@ void MainWindow::exportQucs()
     if (dialog.exec() != QDialog::Accepted) return;
     const auto path = dialog.selectedFiles().front();
     try {
-        const auto version = qucsVersion().isEmpty() ? std::string(qucs::defaultFileVersion)
-                                                     : qucsVersion().toStdString();
         const auto result = qucs::schematic(
-            document_, QFileInfo(path).completeBaseName().toStdString(), version);
+            document_, QFileInfo(path).completeBaseName().toStdString());
         const auto data = QByteArray::fromStdString(result.text);
         QSaveFile file(path);
         if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size() || !file.commit())
