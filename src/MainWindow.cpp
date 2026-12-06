@@ -5,6 +5,7 @@
 #include "Editors.h"
 #include "FrequencyResponseDialog.h"
 #include "LtspiceExport.h"
+#include "QucsExport.h"
 #include "SmithChartWidget.h"
 #include "SchematicWidget.h"
 #include "SynthesisDialogs.h"
@@ -42,6 +43,8 @@
 #include <QSignalBlocker>
 #include <QSplitter>
 #include <QStatusBar>
+#include <QSaveFile>
+#include <QIODevice>
 #include <QTableWidget>
 #include <QTextDocument>
 #include <QToolBar>
@@ -132,7 +135,9 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
         menu.addSeparator();
         menu.addAction(editAction_);
         menu.addAction(deleteAction_);
-        menu.exec(table_->viewport()->mapToGlobal(position));
+        menu.addSeparator();
+        const auto* qucs = menu.addAction(tr("Copy to Qucs-S"));
+        if (menu.exec(table_->viewport()->mapToGlobal(position)) == qucs) copyQucs();
     });
     connect(table_, &QTableWidget::currentCellChanged, this, [this](int row) {
         if (row >= 0) select(row);
@@ -145,18 +150,22 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
     connect(schematic_, &SchematicWidget::editRequested, this, &MainWindow::editSelected);
     connect(schematic_, &SchematicWidget::contextMenuRequested, this,
             [this](int index, QPoint globalPosition) {
-        if (index < 0 || index >= static_cast<int>(document_.components.size())) return;
-        select(index);
         QMenu menu(schematic_);
-        menu.addAction(insertAction_);
-        menu.addSeparator();
-        menu.addAction(cutAction_);
-        menu.addAction(copyAction_);
-        menu.addAction(pasteAction_);
-        menu.addSeparator();
-        menu.addAction(editAction_);
-        menu.addAction(deleteAction_);
-        menu.exec(globalPosition);
+        // On a component: the component actions. Anywhere in the schematic: Qucs-S.
+        if (index >= 0 && index < static_cast<int>(document_.components.size())) {
+            select(index);
+            menu.addAction(insertAction_);
+            menu.addSeparator();
+            menu.addAction(cutAction_);
+            menu.addAction(copyAction_);
+            menu.addAction(pasteAction_);
+            menu.addSeparator();
+            menu.addAction(editAction_);
+            menu.addAction(deleteAction_);
+            menu.addSeparator();
+        }
+        const auto* qucs = menu.addAction(tr("Copy to Qucs-S"));
+        if (menu.exec(globalPosition) == qucs) copyQucs();
     });
     // Clicking an end of the schematic opens the setup with the matching impedance focused.
     connect(schematic_, &SchematicWidget::sourceClicked, this, [this] { settings("goalR"); });
@@ -338,9 +347,25 @@ void MainWindow::buildActions()
     action(file, tr("&Save"), QKeySequence::Save, "save", [this] { chooseSave(); });
     action(file, tr("Save &as..."), QKeySequence::SaveAs, "saveAs", [this] { chooseSave(true); });
     file->addSeparator();
-    action(file, tr("Export chart / schematic / response PNG..."), {}, "exportChart", [this] { exportChart(); });
-    action(file, tr("Export LTspice schematic..."), {}, "exportLtspice", [this] { exportLtspice(); });
+
+    // --- Export submenu ---
+    QMenu *exportMenu = file->addMenu(tr("&Export"));
+
+    // Report to PNG
+    action(exportMenu, tr("Report to PNG..."), {}, "exportChart", [this] { exportChart(); });
+
+    // Schematic to LTspice
+    action(exportMenu, tr("LTspice Schematic..."), {}, "exportLtspice", [this] { exportLtspice(); });
+
+    // --- Qucs-S submenu inside Export ---
+    QMenu *qucsMenu = exportMenu->addMenu(tr("Qucs-&S"));
+    action(qucsMenu, tr("Save file..."), {}, "exportQucs", [this] { exportQucs(); });
+    action(qucsMenu, tr("Copy to clipboard"), {}, "copyQucs", [this] { copyQucs(); });
+
+    file->addSeparator();
     action(file, tr("&Quit"), QKeySequence::Quit, "quit", [this] { close(); });
+
+
     undoAction_ = action(edit, tr("&Undo"), QKeySequence::Undo, "undo", [this] { undo(); });
     redoAction_ = action(edit, tr("&Redo"), QKeySequence::Redo, "redo", [this] { redo(); });
     edit->addSeparator();
@@ -1290,5 +1315,63 @@ void MainWindow::exportLtspice()
         statusBar()->showMessage(tr("Exported %1").arg(path), 5000);
     } catch (const std::exception& e) {
         QMessageBox::critical(this, tr("LTspice export failed"), e.what());
+    }
+}
+
+
+namespace {
+// Version of Qucs-S written in the clipboard text. Qucs-S only pastes text whose version equals
+// its own; CMake sets this to the latest Qucs-S release (see RFDUDE_QUCS_S_VERSION).
+#ifndef RFDUDE_QUCS_S_VERSION
+#define RFDUDE_QUCS_S_VERSION "26.2.0"
+#endif
+const char qucsClipboardVersion[] = RFDUDE_QUCS_S_VERSION;
+}
+
+void MainWindow::showQucsNotes(const std::vector<std::string>& warnings)
+{
+    QStringList notes;
+    for (const auto& w : warnings) {
+        const auto note = QString::fromStdString(w);
+        if (!notes.contains(note)) notes << note;
+    }
+    if (!notes.isEmpty())
+        QMessageBox::information(this, tr("Qucs-S export notes"), notes.join("\n\n"));
+}
+
+void MainWindow::copyQucs()
+{
+    try {
+        const auto result = qucs::clipboard(document_, qucsClipboardVersion);
+        QGuiApplication::clipboard()->setText(QString::fromStdString(result.text));
+        statusBar()->showMessage(
+            tr("Copied for Qucs-S %1. In Qucs-S choose Edit > Paste, then click to place it. "
+               "If Qucs-S reports a wrong document version, use Export > Qucs-S > Save file.")
+                .arg(QString::fromLatin1(qucsClipboardVersion)), 12000);
+        showQucsNotes(result.warnings);
+    } catch (const std::exception& e) {
+        QMessageBox::critical(this, tr("Qucs-S copy failed"), e.what());
+    }
+}
+
+void MainWindow::exportQucs()
+{
+    QFileDialog dialog(this, tr("Export Qucs-S schematic"), {}, tr("Qucs-S schematic (*.sch)"));
+    dialog.setAcceptMode(QFileDialog::AcceptSave);
+    dialog.setDefaultSuffix("sch");
+    dialog.selectFile("smith-network.sch");
+    if (dialog.exec() != QDialog::Accepted) return;
+    const auto path = dialog.selectedFiles().front();
+    try {
+        const auto result = qucs::schematic(
+            document_, QFileInfo(path).completeBaseName().toStdString());
+        const auto data = QByteArray::fromStdString(result.text);
+        QSaveFile file(path);
+        if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size() || !file.commit())
+            throw std::runtime_error(file.errorString().toStdString());
+        statusBar()->showMessage(tr("Exported %1").arg(path), 5000);
+        showQucsNotes(result.warnings);
+    } catch (const std::exception& e) {
+        QMessageBox::critical(this, tr("Qucs-S export failed"), e.what());
     }
 }

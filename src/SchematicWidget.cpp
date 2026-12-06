@@ -24,11 +24,22 @@ constexpr double cellWidth = 140;
 constexpr double circuitY = 60;
 constexpr double sceneHeight = 200;
 
+// Values in the drawing are shown with at most 2 decimal places (trailing zeros removed); the
+// tooltips keep the full precision.
+QString rounded(double value)
+{
+    if (!std::isfinite(value)) return QString::number(value);
+    auto text = QString::number(value, 'f', 2);
+    while (text.endsWith('0')) text.chop(1);
+    if (text.endsWith('.')) text.chop(1);
+    return text == "-0" ? QStringLiteral("0") : text;
+}
+
 QString compactDescription(const rf::Component& c)
 {
     if (c.kind == rf::Kind::Measured)
         return QString::fromStdString(c.measured.name);
-    const auto n = [](double value) { return QString::number(value, 'g', 4); };
+    const auto n = [](double value) { return rounded(value); };
     if (rf::isTransmissionLine(c.kind)) {
         const auto p = rf::lineParameters(c);
         const auto length = c.kind != rf::Kind::Line && c.lengthMode == rf::LengthMode::Physical
@@ -42,7 +53,7 @@ QString compactDescription(const rf::Component& c)
     if (c.kind == rf::Kind::SeriesRlc || c.kind == rf::Kind::ParallelRlc)
         return QString("%1 ohm\n%2 nH, %3 pF")
             .arg(n(c.resistance), n(c.inductanceNh), n(c.capacitancePf));
-    return componentDescription(c);
+    return componentDescription(c, 2);
 }
 
 void ground(QPainter& painter, QPointF point)
@@ -233,13 +244,10 @@ bool SchematicWidget::event(QEvent* event)
 
 void SchematicWidget::contextMenuEvent(QContextMenuEvent* event)
 {
+    // index is -1 when the click is not on a component.
     const int index = componentAt(viewport()->mapFromGlobal(event->globalPos()));
-    if (index >= 0) {
-        event->accept();
-        emit contextMenuRequested(index, event->globalPos());
-    } else {
-        event->ignore();
-    }
+    event->accept();
+    emit contextMenuRequested(index, event->globalPos());
 }
 
 void SchematicWidget::drawBackground(QPainter* painter, const QRectF& rect)
@@ -342,7 +350,7 @@ void SchematicWidget::paintCircuit(QPainter& target, const QRectF& rect, bool re
                       document_.measuredLoad
                           ? painter->fontMetrics().elidedText(QString::fromStdString(document_.measuredLoad->name),
                                                               Qt::ElideMiddle, loadWidth - 8)
-                          : impedanceText(rf::startingImpedance(document_)));
+                          : impedanceText(rf::startingImpedance(document_), false, 2));
     painter->restore();
 }
 

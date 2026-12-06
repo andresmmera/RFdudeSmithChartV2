@@ -72,6 +72,11 @@ private:
     void inspectImpedance(double real, double imaginary, QPoint position);
     void exportChart();
     void exportLtspice();
+
+    void exportQucs();
+    void copyQucs();
+    void showQucsNotes(const std::vector<std::string>& warnings);
+
     void showFrequencyResponse();
     void chooseTouchstone();
     void chooseReferenceOverlay();

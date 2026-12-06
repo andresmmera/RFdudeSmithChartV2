@@ -18,7 +18,7 @@ public:
 signals:
     void componentSelected(int index);
     void editRequested();
-    void contextMenuRequested(int index, QPoint globalPosition);
+    void contextMenuRequested(int index, QPoint globalPosition); // index -1: not on a component
 
     /// Emitted when the source symbol (left end of the schematic) is clicked.
     void sourceClicked();
