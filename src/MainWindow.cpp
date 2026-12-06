@@ -135,7 +135,9 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
         menu.addSeparator();
         menu.addAction(editAction_);
         menu.addAction(deleteAction_);
-        menu.exec(table_->viewport()->mapToGlobal(position));
+        menu.addSeparator();
+        const auto* qucs = menu.addAction(tr("Copy to Qucs-S"));
+        if (menu.exec(table_->viewport()->mapToGlobal(position)) == qucs) copyQucs();
     });
     connect(table_, &QTableWidget::currentCellChanged, this, [this](int row) {
         if (row >= 0) select(row);
@@ -148,18 +150,22 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
     connect(schematic_, &SchematicWidget::editRequested, this, &MainWindow::editSelected);
     connect(schematic_, &SchematicWidget::contextMenuRequested, this,
             [this](int index, QPoint globalPosition) {
-        if (index < 0 || index >= static_cast<int>(document_.components.size())) return;
-        select(index);
         QMenu menu(schematic_);
-        menu.addAction(insertAction_);
-        menu.addSeparator();
-        menu.addAction(cutAction_);
-        menu.addAction(copyAction_);
-        menu.addAction(pasteAction_);
-        menu.addSeparator();
-        menu.addAction(editAction_);
-        menu.addAction(deleteAction_);
-        menu.exec(globalPosition);
+        // On a component: the component actions. Anywhere in the schematic: Qucs-S.
+        if (index >= 0 && index < static_cast<int>(document_.components.size())) {
+            select(index);
+            menu.addAction(insertAction_);
+            menu.addSeparator();
+            menu.addAction(cutAction_);
+            menu.addAction(copyAction_);
+            menu.addAction(pasteAction_);
+            menu.addSeparator();
+            menu.addAction(editAction_);
+            menu.addAction(deleteAction_);
+            menu.addSeparator();
+        }
+        const auto* qucs = menu.addAction(tr("Copy to Qucs-S"));
+        if (menu.exec(globalPosition) == qucs) copyQucs();
     });
     // Clicking an end of the schematic opens the setup with the matching impedance focused.
     connect(schematic_, &SchematicWidget::sourceClicked, this, [this] { settings("goalR"); });

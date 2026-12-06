@@ -244,13 +244,10 @@ bool SchematicWidget::event(QEvent* event)
 
 void SchematicWidget::contextMenuEvent(QContextMenuEvent* event)
 {
+    // index is -1 when the click is not on a component.
     const int index = componentAt(viewport()->mapFromGlobal(event->globalPos()));
-    if (index >= 0) {
-        event->accept();
-        emit contextMenuRequested(index, event->globalPos());
-    } else {
-        event->ignore();
-    }
+    event->accept();
+    emit contextMenuRequested(index, event->globalPos());
 }
 
 void SchematicWidget::drawBackground(QPainter* painter, const QRectF& rect)
