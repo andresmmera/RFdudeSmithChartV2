@@ -31,14 +31,16 @@ constexpr double speedOfLight = 299792458.0; // C0 of qucsator, used by TLIN.
 constexpr int originX = 100;
 constexpr int mainY = 200;
 constexpr int lead = 40;    // wire before a series part
-constexpr int branch = 100; // main-line advance after a shunt branch
+constexpr int shuntLead = 40; // wire before a shunt branch
+constexpr int branch = 100;    // main-line advance after a shunt branch
 
-// Analysis block, below the circuit. The display is aligned with the row formed by the sweep and
-// equations blocks; the half width / reach are the approximate sizes of those blocks in Qucs-S.
-constexpr int sweepX = originX;
-constexpr int equationsX = originX + 200;
+// Analysis block, below the circuit: the sweep block and the equations block side by side, and
+// the display to the right of them. equationsReach is the approximate width of the equations
+// text to the right of its position in Qucs-S.
+constexpr int sweepX = originX + 60;
+constexpr int equationsX = originX + 330;
 constexpr int equationsReach = 110;
-constexpr int plotGap = 70; // between the equations block and the display
+constexpr int plotGap = 100; // between the equations block and the display
 constexpr int plotWidth = 430;
 constexpr int plotHeight = 280;
 constexpr int plotMinDb = -50;
@@ -167,7 +169,7 @@ public:
         if (part.kind == 'R')
             component("R", part.name, x, y, textX, textY, rotation,
                       {{withUnit(part.value, "Ohm", decimals), true}, {"26.85", false}, {"0.0", false},
-                       {"0.0", false}, {"26.85", false}, {"european", false}});
+                       {"0.0", false}, {"26.85", false}, {"US", false}});
         else if (part.kind == 'L')
             component("L", part.name, x, y, textX, textY, rotation,
                       {{withUnit(part.value, "H", decimals), true}, {"", false}});
@@ -198,6 +200,7 @@ public:
     // The load at the end of the network passes advance = false: nothing follows it.
     void shuntChain(const std::vector<Lumped>& parts, bool advance = true)
     {
+        if (advance) extendTo(cx + shuntLead);
         int y = mainY;
         for (const auto& part : parts) {
             lumped(part, cx, y + 30, true);
@@ -210,6 +213,7 @@ public:
     // Parts side by side between the main line and ground (parallel RLC as a shunt branch).
     void shuntParallel(const std::vector<Lumped>& parts)
     {
+        extendTo(cx + shuntLead);
         const int first = cx;
         for (std::size_t k = 0; k < parts.size(); ++k) {
             const int x = first + 120 * static_cast<int>(k);
@@ -264,6 +268,7 @@ public:
             transmissionLine(name, p.impedanceOhms, meters, cx + 30, mainY, false);
             cx += 60;
         } else {
+            extendTo(cx + shuntLead);
             transmissionLine(name, p.impedanceOhms, meters, cx, mainY + 30, true);
             if (!open) ground(cx, mainY + 60);
             extendTo(cx + branch);
@@ -417,9 +422,6 @@ void addAnalysis(Builder& b, const rf::Document& document, bool twoPort)
     equations.push_back({"yes", false}); // Export: put the results into the dataset
     b.component("Eqn", "Eqn1", equationsX, y, -28, 15, 0, equations);
 
-    // Rectangular diagram; its position is the lower-left corner and it grows upwards. It spans
-    // the same width as the sweep and equations blocks above it: its left edge is the left edge of
-    // the sweep block and its right edge the right edge of the equations.
     // Rectangular diagram; its position is the lower-left corner and it grows upwards. It is
     // placed to the right of the equations block, with its top edge on the row of the sweep and
     // equations blocks.
@@ -472,10 +474,6 @@ Builder testBench(const rf::Document& document, int decimals)
             const double omega = 2 * std::numbers::pi * frequencyHz;
             load.push_back(reactance > 0 ? Lumped{'L', "Lload", reactance / omega}
                                          : Lumped{'C', "Cload", -1 / (omega * reactance)});
-            b.warnings.push_back(
-                "The starting impedance is complex, so it is realized with R and one L or C, exact only at "
-                + plain(document.frequencyMHz) + " MHz, and only S11 is calculated. A real starting "
-                "impedance would also give S21 and S22.");
         }
         if (load.empty()) b.ground(b.cx, mainY);
         else b.shuntChain(load, false);
