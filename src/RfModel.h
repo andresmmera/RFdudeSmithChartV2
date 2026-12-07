@@ -94,6 +94,22 @@ struct Component
     bool operator==(const Component&) const = default;
 };
 
+/// @brief A matching network stored so its S11 can be compared with the live network.
+/// @details Holds everything the terminated input reflection depends on (components, starting
+/// impedance and measured load), so the stored trace stays frozen while the live network is tuned.
+struct MemorizedNetwork
+{
+    std::string name;
+    bool visible = true;
+    int colorIndex = 0;  ///< Unique within a document; selects the trace colour.
+    Complex startOhms = {50, 0};
+    std::optional<TouchstoneData> measuredLoad;
+    std::vector<Component> components;
+    bool operator==(const MemorizedNetwork&) const = default;
+};
+
+inline constexpr std::size_t maxMemorizedNetworks = 50;
+
 struct Document
 {
     std::string title = "Untitled network";
@@ -143,6 +159,7 @@ struct Document
     std::optional<TouchstoneData> measuredLoad;
     std::optional<TouchstoneData> referenceOverlay;
     bool referenceOverlayVisible = false;
+    std::vector<MemorizedNetwork> memories;
     bool operator==(const Document&) const = default;
 };
 
@@ -178,6 +195,11 @@ void validate(const Document& document);
 Component defaultComponent(Kind kind, double frequencyMHz, double referenceOhms);
 Impedance apply(const Impedance& input, const Component& component, double frequencyMHz,
                 double fraction = 1);
+/// @brief Snapshot of the current network (components, start impedance, measured load) with
+/// the lowest unused name ("Memory N") and trace colour index.
+MemorizedNetwork memorize(const Document& document);
+/// @brief Copy of @p document whose network is replaced by the memorized one.
+Document memorizedDocument(const Document& document, const MemorizedNetwork& memory);
 Evaluation evaluate(const Document& document);
 Evaluation evaluateAtFrequency(const Document& document, double frequencyMHz);
 std::vector<double> simpleTrajectoryFrequencies(const Document& document);
