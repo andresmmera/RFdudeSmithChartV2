@@ -13,6 +13,7 @@ class QLabel;
 class QTimer;
 class ResponsePlotWidget;
 class QCheckBox;
+class QPushButton;
 
 class FrequencyResponseDialog final : public QDialog
 {
@@ -38,8 +39,16 @@ signals:
     void sweepChanged(double startMHz, double stopMHz, int points,
                       bool logarithmic, double portOhms, bool terminated);
     void frequencyTuneRequested(int direction);
+    /// @brief The user asked to store the current network as a new memory.
+    void memorizeRequested();
+    void memoryVisibilityChanged(int index, bool visible);
+    void memoryRenamed(int index, const QString& name);
+    void memoryRemoved(int index);
 
 private:
+    void updateMemoryControls();
+    void updateMemoryTraces();
+    void renameMemory();
     void applySweep();
     void autoApply();
     void calculate();
@@ -71,6 +80,13 @@ private:
     QDoubleSpinBox* magnitudeCeiling_;
     QDoubleSpinBox* magnitudeFloor_;
     QComboBox* magnitudeDivision_;
+    QPushButton* memorize_;
+    QComboBox* memoryList_;
+    QCheckBox* memoryVisible_;
+    QPushButton* memoryRename_;
+    QPushButton* memoryRemove_;
+    QLabel* memoryNote_;
+    int lastMemoryCount_ = 0;
     QLabel* status_;
     QLabel* marker_;
     FrequencySpinBox* markerFrequency_;
