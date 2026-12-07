@@ -86,8 +86,16 @@ void ResponsePlotWidget::setResponse(const rf::Sweep& sweep, std::vector<rf::Res
                 maximum = std::max(maximum, metrics.msgDb);
         }
     }
+    for (const auto& trace : memoryTraces_)
+        for (const auto& sample : trace.samples) maximum = std::max(maximum, db(sample.s.s11));
     double maximumVswr = 1;
     if (vswrMode_) {
+        for (const auto& trace : memoryTraces_) {
+            for (const auto& sample : trace.samples) {
+                const double ratio = rf::vswr(sample.s.s11);
+                if (std::isfinite(ratio)) maximumVswr = std::max(maximumVswr, ratio);
+            }
+        }
         for (const auto& sample : samples_) {
             for (const auto& [shown, value] : {std::pair{showS11_, sample.s.s11},
                                                std::pair{!onePort_ && showS22_, sample.s.s22}}) {
@@ -176,6 +184,12 @@ void ResponsePlotWidget::setMagnitudeScale(bool automatic, double ceilingDb, dou
     magnitudeCeilingDb_ = std::clamp(ceilingDb, 0.0, 150.0);
     floorSettingDb_ = floorDb;  // setResponse() derives the effective floor
     setResponse(sweep_, samples_, onePort_);
+}
+
+void ResponsePlotWidget::setMemoryTraces(std::vector<MemoryTrace> traces)
+{
+    memoryTraces_ = std::move(traces);
+    setResponse(sweep_, samples_, onePort_);  // the automatic scale must also fit the held traces
 }
 
 void ResponsePlotWidget::setMarker(double frequencyMHz)
@@ -298,6 +312,8 @@ void ResponsePlotWidget::paintEvent(QPaintEvent*)
                                  stabilityLegend[static_cast<std::size_t>(i)].second,
                                  i == 0 ? Qt::SolidLine : Qt::DashLine});
     }
+    for (const auto& trace : memoryTraces_)
+        legendEntries.push_back({tr("S11 %1").arg(trace.name), trace.color, Qt::SolidLine});
     int legendX = 12;
     int legendY = 17;
     constexpr int legendRowHeight = 24;
@@ -408,6 +424,23 @@ void ResponsePlotWidget::paintEvent(QPaintEvent*)
                 : trace == 2 ? s.s21 : s.s22;
             painter.drawEllipse(pointForSample(samples_.front().frequencyMHz, levelOf(value)), 3, 3);
         }
+    }
+    // Held S11 traces of memorized networks, so a tuned state can be compared with the live one.
+    for (const auto& trace : memoryTraces_) {
+        if (trace.samples.empty()) continue;
+        QPainterPath path;
+        bool first = true;
+        for (const auto& sample : trace.samples) {
+            const auto point = pointForSample(sample.frequencyMHz, levelOf(sample.s.s11));
+            if (first) path.moveTo(point);
+            else path.lineTo(point);
+            first = false;
+        }
+        painter.setPen(QPen(trace.color, 1.8));
+        painter.drawPath(path);
+        if (trace.samples.size() == 1)
+            painter.drawEllipse(pointForSample(trace.samples.front().frequencyMHz,
+                                               levelOf(trace.samples.front().s.s11)), 3, 3);
     }
     if (!onePort_) {
         if (showGmax_ && !vswrMode_) {

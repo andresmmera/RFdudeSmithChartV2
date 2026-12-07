@@ -2,12 +2,21 @@
 
 #include "FrequencyResponse.h"
 
+#include <QColor>
+#include <QString>
 #include <QWidget>
 class ResponsePlotWidget final : public QWidget
 {
     Q_OBJECT
 
 public:
+    /// @brief A held S11 trace of a memorized network, drawn behind the live traces' legend.
+    struct MemoryTrace
+    {
+        QString name;
+        QColor color;
+        std::vector<rf::ResponseSample> samples;  ///< Only s11 is used.
+    };
     explicit ResponsePlotWidget(QWidget* parent = nullptr);
     void setFocusBorderEnabled(bool enabled);
     void setResponse(const rf::Sweep& sweep, std::vector<rf::ResponseSample> samples, bool onePort = false);
@@ -16,6 +25,8 @@ public:
     void setVswrMode(bool vswr);
     void setStabilityTraces(bool gmax, bool k, bool b1);
     void setMagnitudeScale(bool automatic, double ceilingDb, double floorDb, double divisionDb = 0);
+    /// @brief Held S11 traces drawn in addition to the live response (empty clears them).
+    void setMemoryTraces(std::vector<MemoryTrace> traces);
     void setMarker(double frequencyMHz);
     void clearMarker();
     const std::vector<rf::ResponseSample>& samples() const { return samples_; }
@@ -42,6 +53,7 @@ private:
     QPointF pointForStability(double frequencyMHz, double value) const;
     rf::Sweep sweep_;
     std::vector<rf::ResponseSample> samples_;
+    std::vector<MemoryTrace> memoryTraces_;
     double markerMHz_ = 1000;
     bool markerVisible_ = true;
     bool onePort_ = false;
