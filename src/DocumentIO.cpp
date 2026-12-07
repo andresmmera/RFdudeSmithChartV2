@@ -247,6 +247,22 @@ QByteArray toJson(const rf::Document& d)
             measured = true;
         components.append(component);
     }
+    QJsonArray memories;
+    for (const auto& m : d.memories) {
+        QJsonArray memoryComponents;
+        for (const auto& c : m.components) {
+            memoryComponents.append(componentJson(c));
+            if (c.kind == rf::Kind::Measured) measured = true;
+        }
+        QJsonObject memory{{"name", QString::fromStdString(m.name)}, {"visible", m.visible},
+                           {"colorIndex", m.colorIndex}, {"startOhms", complexJson(m.startOhms)},
+                           {"components", memoryComponents}};
+        if (m.measuredLoad) {
+            measured = true;
+            memory.insert("measuredLoad", measuredJson(*m.measuredLoad));
+        }
+        memories.append(memory);
+    }
     QJsonArray presets;
     for (double frequency : d.frequencyPresets) presets.append(frequency);
     QJsonObject root{
@@ -297,6 +313,8 @@ QByteArray toJson(const rf::Document& d)
                                                   : QJsonValue(QJsonValue::Null));
     if (d.referenceOverlay)
         root.insert("referenceOverlay", measuredJson(*d.referenceOverlay));
+    if (!memories.isEmpty())
+        root.insert("memories", memories);
     return QJsonDocument(root).toJson(QJsonDocument::Indented);
 }
 
@@ -411,6 +429,31 @@ rf::Document fromJson(const QByteArray& data)
     for (const auto entry : o.value("components").toArray()) {
         if (!entry.isObject()) fail("Invalid component entry.");
         d.components.push_back(componentValue(entry.toObject(), version));
+    }
+    if (o.contains("memories")) {
+        if (!o.value("memories").isArray() || o.value("memories").toArray().size() > 1000)
+            fail("Missing or invalid memories array.");
+        int position = 0;
+        for (const auto entry : o.value("memories").toArray()) {
+            if (!entry.isObject()) fail("Invalid memorized network entry.");
+            const auto m = entry.toObject();
+            rf::MemorizedNetwork memory;
+            memory.name = text(m, "name").toStdString();
+            memory.visible = optionalBoolean(m, "visible", true);
+            memory.colorIndex = m.contains("colorIndex") ? integer(m, "colorIndex") : position;
+            memory.startOhms = complexValue(object(m, "startOhms"));
+            if (m.contains("measuredLoad") && !m.value("measuredLoad").isNull()) {
+                if (version < 3) fail("Measured loads require project version 3.");
+                memory.measuredLoad = measuredValue(object(m, "measuredLoad"));
+            }
+            if (!m.value("components").isArray()) fail("Missing memorized component array.");
+            for (const auto c : m.value("components").toArray()) {
+                if (!c.isObject()) fail("Invalid memorized component entry.");
+                memory.components.push_back(componentValue(c.toObject(), version));
+            }
+            d.memories.push_back(std::move(memory));
+            ++position;
+        }
     }
     rf::validate(d);
     return d;
