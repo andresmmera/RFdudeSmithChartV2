@@ -415,6 +415,8 @@ void MainWindow::buildActions()
 
     action(view, tr("Frequency response..."), {}, "viewFrequencyResponse",
            [this] { showFrequencyResponse(); });
+    action(network, tr("Memorize network for response comparison"), QKeySequence("Ctrl+Shift+M"),
+           "memorizeNetwork", [this] { memorizeNetwork(); });
     action(network, tr("Microstrip calculator / add element..."), {}, "microstripCalculator",
            [this] { addComponent(rf::Kind::Microstrip); });
     action(network, tr("Import Touchstone block / load..."), {}, "networkTouchstone",
@@ -704,6 +706,28 @@ void MainWindow::ensureFrequencyResponse()
                         d.magnitudeDivisionDb = divisionDb;
                     });
                 });
+        connect(response_, &FrequencyResponseDialog::memorizeRequested, this,
+                [this] { memorizeNetwork(); });
+        connect(response_, &FrequencyResponseDialog::memoryVisibilityChanged, this,
+                [this](int index, bool visible) {
+                    change([=](rf::Document& d) {
+                        if (index >= 0 && index < static_cast<int>(d.memories.size()))
+                            d.memories[static_cast<std::size_t>(index)].visible = visible;
+                    });
+                });
+        connect(response_, &FrequencyResponseDialog::memoryRenamed, this,
+                [this](int index, const QString& name) {
+                    change([=](rf::Document& d) {
+                        if (index >= 0 && index < static_cast<int>(d.memories.size()))
+                            d.memories[static_cast<std::size_t>(index)].name = name.toStdString();
+                    });
+                });
+        connect(response_, &FrequencyResponseDialog::memoryRemoved, this, [this](int index) {
+            change([=](rf::Document& d) {
+                if (index >= 0 && index < static_cast<int>(d.memories.size()))
+                    d.memories.erase(d.memories.begin() + index);
+            });
+        });
         connect(response_, &FrequencyResponseDialog::sweepChanged, this,
                 [this](double startMHz, double stopMHz, int points,
                        bool logarithmic, double portOhms, bool terminated) {
@@ -720,6 +744,19 @@ void MainWindow::ensureFrequencyResponse()
     } else {
         response_->setNetwork(document_);
     }
+}
+
+void MainWindow::memorizeNetwork()
+{
+    if (document_.memories.size() >= rf::maxMemorizedNetworks) {
+        QMessageBox::warning(this, tr("Cannot memorize network"),
+            tr("At most %1 networks can be memorized. Remove one first.")
+                .arg(rf::maxMemorizedNetworks));
+        return;
+    }
+    change([](rf::Document& d) { d.memories.push_back(rf::memorize(d)); });
+    // The memory's S11 is shown in the response panel, so make sure it is visible.
+    showFrequencyResponse();
 }
 
 void MainWindow::showFrequencyResponse()
