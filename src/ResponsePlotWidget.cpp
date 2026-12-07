@@ -400,6 +400,32 @@ void ResponsePlotWidget::paintEvent(QPaintEvent*)
     }
     painter.save();
     painter.setClipRect(area.adjusted(1, 1, -1, -1));
+    // Held S11 traces of memorized networks, drawn first so the live traces stay on top. Each has
+    // a wide translucent halo: right after memorizing, the live trace coincides with the memory
+    // and would otherwise hide it completely.
+    for (const auto& trace : memoryTraces_) {
+        if (trace.samples.empty()) continue;
+        QPainterPath path;
+        bool first = true;
+        for (const auto& sample : trace.samples) {
+            const auto point = pointForSample(sample.frequencyMHz, levelOf(sample.s.s11));
+            if (first) path.moveTo(point);
+            else path.lineTo(point);
+            first = false;
+        }
+        QColor halo = trace.color;
+        halo.setAlpha(100);
+        painter.setPen(QPen(halo, 3.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        painter.drawPath(path);
+        painter.setPen(QPen(trace.color, 1.0));
+        painter.drawPath(path);
+        if (trace.samples.size() == 1) {
+            painter.setBrush(trace.color);
+            painter.drawEllipse(pointForSample(trace.samples.front().frequencyMHz,
+                                               levelOf(trace.samples.front().s.s11)), 3, 3);
+            painter.setBrush(Qt::NoBrush);
+        }
+    }
     for (int trace = 0; trace < (onePort_ ? 1 : 4); ++trace) {
         if (!traceVisible(trace)) continue;
         QPainterPath path;
@@ -424,23 +450,6 @@ void ResponsePlotWidget::paintEvent(QPaintEvent*)
                 : trace == 2 ? s.s21 : s.s22;
             painter.drawEllipse(pointForSample(samples_.front().frequencyMHz, levelOf(value)), 3, 3);
         }
-    }
-    // Held S11 traces of memorized networks, so a tuned state can be compared with the live one.
-    for (const auto& trace : memoryTraces_) {
-        if (trace.samples.empty()) continue;
-        QPainterPath path;
-        bool first = true;
-        for (const auto& sample : trace.samples) {
-            const auto point = pointForSample(sample.frequencyMHz, levelOf(sample.s.s11));
-            if (first) path.moveTo(point);
-            else path.lineTo(point);
-            first = false;
-        }
-        painter.setPen(QPen(trace.color, 1.8));
-        painter.drawPath(path);
-        if (trace.samples.size() == 1)
-            painter.drawEllipse(pointForSample(trace.samples.front().frequencyMHz,
-                                               levelOf(trace.samples.front().s.s11)), 3, 3);
     }
     if (!onePort_) {
         if (showGmax_ && !vswrMode_) {

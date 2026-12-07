@@ -29,6 +29,7 @@
 #include <QMenu>
 #include <QMessageBox>
 #include <QMimeData>
+#include <QPointer>
 #include <QGuiApplication>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
@@ -58,6 +59,16 @@
 #endif
 
 namespace {
+/// Runs @p action and gives the keyboard focus back to the widget that had it, if the action
+/// moved it. Used by actions that are triggered while the user is tuning with the arrow keys.
+template <typename Action>
+void keepingFocus(Action&& action)
+{
+    const QPointer<QWidget> before = QApplication::focusWidget();
+    action();
+    if (before && before->isVisible() && QApplication::focusWidget() != before)
+        before->setFocus(Qt::OtherFocusReason);
+}
 QString number(double value)
 {
     return std::isfinite(value) ? QString::number(value, 'g', 7) : QStringLiteral("infinite");
@@ -708,6 +719,8 @@ void MainWindow::ensureFrequencyResponse()
                 });
         connect(response_, &FrequencyResponseDialog::memorizeRequested, this,
                 [this] { memorizeNetwork(); });
+        connect(response_, &FrequencyResponseDialog::memoryRecalled, this,
+                [this](int index) { recallMemory(index); });
         connect(response_, &FrequencyResponseDialog::memoryVisibilityChanged, this,
                 [this](int index, bool visible) {
                     change([=](rf::Document& d) {
@@ -754,9 +767,29 @@ void MainWindow::memorizeNetwork()
                 .arg(rf::maxMemorizedNetworks));
         return;
     }
-    change([](rf::Document& d) { d.memories.push_back(rf::memorize(d)); });
-    // The memory's S11 is shown in the response panel, so make sure it is visible.
-    showFrequencyResponse();
+    keepingFocus([this] {
+        change([](rf::Document& d) { d.memories.push_back(rf::memorize(d)); });
+        // The memory is shown in the response panel, so make sure the panel is visible. Unlike
+        // showFrequencyResponse() this does not focus the plot: the user is probably tuning.
+        ensureFrequencyResponse();
+        if (!responseDock_->isVisible() || !response_->isVisible()) {
+            responseDock_->show();
+            response_->show();
+            responseDock_->raise();
+        }
+    });
+}
+
+void MainWindow::recallMemory(int index)
+{
+    if (index < 0 || index >= static_cast<int>(document_.memories.size())) return;
+    keepingFocus([this, index] {
+        // One undoable step; memorize first if the live network should not be lost.
+        change([index](rf::Document& d) {
+            const rf::MemorizedNetwork memory = d.memories[static_cast<std::size_t>(index)];
+            rf::recall(d, memory);
+        });
+    });
 }
 
 void MainWindow::showFrequencyResponse()

@@ -324,6 +324,16 @@ MemorizedNetwork memorize(const Document& d)
     return m;
 }
 
+void recall(Document& d, const MemorizedNetwork& m)
+{
+    d.components = m.components;
+    d.startOhms = m.startOhms;
+    d.measuredLoad = m.measuredLoad;
+    // Keep a valid selection: components.empty() <=> selected == -1.
+    d.selected = d.components.empty()
+        ? -1 : std::clamp(d.selected, 0, static_cast<int>(d.components.size()) - 1);
+}
+
 Document memorizedDocument(const Document& d, const MemorizedNetwork& m)
 {
     Document result = d;

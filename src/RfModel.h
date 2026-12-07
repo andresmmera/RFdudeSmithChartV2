@@ -198,6 +198,9 @@ Impedance apply(const Impedance& input, const Component& component, double frequ
 /// @brief Snapshot of the current network (components, start impedance, measured load) with
 /// the lowest unused name ("Memory N") and trace colour index.
 MemorizedNetwork memorize(const Document& document);
+/// @brief Restore a memorized network into @p document (components, starting impedance and
+/// measured load). Frequency, display settings and the memories themselves are kept.
+void recall(Document& document, const MemorizedNetwork& memory);
 /// @brief Copy of @p document whose network is replaced by the memorized one.
 Document memorizedDocument(const Document& document, const MemorizedNetwork& memory);
 Evaluation evaluate(const Document& document);

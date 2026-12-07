@@ -31,6 +31,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <initializer_list>
 #include <stdexcept>
 
 namespace {
@@ -264,7 +265,8 @@ FrequencyResponseDialog::FrequencyResponseDialog(const rf::Document& document, Q
     memoryList_->setObjectName("memoryList");
     memoryList_->setMinimumContentsLength(14);
     memoryList_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-    memoryList_->setToolTip(tr("Memorized networks. Select one to show, hide, rename or remove it."));
+    memoryList_->setToolTip(tr("Memorized networks. Picking one restores that network (undoable) "
+                               "and selects it for Show, Rename and Remove."));
     memoryVisible_ = new QCheckBox(tr("Show"));
     memoryVisible_->setObjectName("memoryVisible");
     memoryRename_ = new QPushButton(tr("Rename..."));
@@ -276,6 +278,12 @@ FrequencyResponseDialog::FrequencyResponseDialog(const rf::Document& document, Q
     memoryNote_ = new QLabel;
     memoryNote_->setObjectName("memoryNote");
     memoryNote_->setTextFormat(Qt::PlainText);
+    // The user tunes the network with the arrow keys. Clicking these controls must not take the
+    // keyboard focus away from where it was (a focused combo box or check box would turn the
+    // arrows into list/check changes); they remain reachable with Tab.
+    for (QWidget* widget : std::initializer_list<QWidget*>{memorize_, memoryList_, memoryVisible_,
+                                                            memoryRename_, memoryRemove_})
+        widget->setFocusPolicy(Qt::TabFocus);
     auto* memoryStrip = new QHBoxLayout;
     memoryStrip->addWidget(new QLabel(tr("Memory")));
     memoryStrip->addWidget(memorize_);
@@ -289,6 +297,10 @@ FrequencyResponseDialog::FrequencyResponseDialog(const rf::Document& document, Q
         const int index = memoryList_->currentIndex();
         memoryVisible_->setChecked(index >= 0 && index < static_cast<int>(document_.memories.size())
                                    && document_.memories[static_cast<std::size_t>(index)].visible);
+    });
+    // activated() fires only for a choice made by the user, not when the list is refreshed.
+    connect(memoryList_, &QComboBox::activated, this, [this](int index) {
+        if (index >= 0) emit memoryRecalled(index);
     });
     connect(memoryVisible_, &QCheckBox::toggled, this, [this](bool visible) {
         const int index = memoryList_->currentIndex();

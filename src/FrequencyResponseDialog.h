@@ -41,6 +41,8 @@ signals:
     void frequencyTuneRequested(int direction);
     /// @brief The user asked to store the current network as a new memory.
     void memorizeRequested();
+    /// @brief The user picked a memory in the list: restore its network.
+    void memoryRecalled(int index);
     void memoryVisibilityChanged(int index, bool visible);
     void memoryRenamed(int index, const QString& name);
     void memoryRemoved(int index);
