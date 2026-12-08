@@ -721,6 +721,14 @@ void MainWindow::ensureFrequencyResponse()
                 [this] { memorizeNetwork(); });
         connect(response_, &FrequencyResponseDialog::memoryRecalled, this,
                 [this](int index) { recallMemory(index); });
+        connect(response_, &FrequencyResponseDialog::markersChanged, this,
+                [this](const std::vector<rf::ResponseMarker>& markers) {
+                    change([markers](rf::Document& d) { d.responseMarkers = markers; });
+                });
+        connect(response_, &FrequencyResponseDialog::limitsChanged, this,
+                [this](const std::vector<rf::ResponseLimit>& limits) {
+                    change([limits](rf::Document& d) { d.responseLimits = limits; });
+                });
         connect(response_, &FrequencyResponseDialog::memoryVisibilityChanged, this,
                 [this](int index, bool visible) {
                     change([=](rf::Document& d) {
