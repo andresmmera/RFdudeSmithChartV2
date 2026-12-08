@@ -5,6 +5,9 @@
 #include <QDialog>
 #include <QImage>
 
+#include <utility>
+#include <vector>
+
 class QDoubleSpinBox;
 class QSpinBox;
 class FrequencySpinBox;
@@ -14,6 +17,7 @@ class QTimer;
 class ResponsePlotWidget;
 class QCheckBox;
 class QPushButton;
+class MarkersLimitsDialog;
 
 class FrequencyResponseDialog final : public QDialog
 {
@@ -46,11 +50,17 @@ signals:
     void memoryVisibilityChanged(int index, bool visible);
     void memoryRenamed(int index, const QString& name);
     void memoryRemoved(int index);
+    /// @brief The user edited the markers / limits in the separate window.
+    void markersChanged(const std::vector<rf::ResponseMarker>& markers);
+    void limitsChanged(const std::vector<rf::ResponseLimit>& limits);
 
 private:
     void updateMemoryControls();
     void updateMemoryTraces();
     void renameMemory();
+    void showAnnotations();
+    void updateAnnotations();
+    rf::Complex memoryReflection(const rf::MemorizedNetwork& memory, double frequencyMHz) const;
     void applySweep();
     void autoApply();
     void calculate();
@@ -89,6 +99,9 @@ private:
     QPushButton* memoryRemove_;
     QLabel* memoryNote_;
     int lastMemoryCount_ = 0;
+    MarkersLimitsDialog* annotations_ = nullptr;
+    /// S11 samples of the memories currently drawn, keyed by MemorizedNetwork::colorIndex.
+    std::vector<std::pair<int, std::vector<rf::ResponseSample>>> memorySamples_;
     QLabel* status_;
     QLabel* marker_;
     FrequencySpinBox* markerFrequency_;

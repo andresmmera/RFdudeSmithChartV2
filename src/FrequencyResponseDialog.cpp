@@ -1,6 +1,7 @@
 #include "FrequencyResponseDialog.h"
 
 #include "FrequencySpinBox.h"
+#include "MarkersLimitsDialog.h"
 #include "ResponsePlotWidget.h"
 #include "Touchstone.h"
 
@@ -82,6 +83,15 @@ QString vswrText(rf::Complex value)
 {
     const double ratio = rf::vswr(value);
     return std::isinf(ratio) ? QStringLiteral("inf") : QString::number(ratio, 'f', 2);
+}
+
+QString limitText(const rf::LimitResult& result)
+{
+    if (!result.evaluated) return QStringLiteral("-");
+    if (result.pass)
+        return QObject::tr("PASS  %1 dB margin").arg(result.worstMarginDb, 0, 'f', 1);
+    return QObject::tr("FAIL  %1 dB at %2 MHz")
+        .arg(result.worstMarginDb, 0, 'f', 1).arg(result.worstFrequencyMHz, 0, 'g', 6);
 }
 
 QString magnitude(rf::Complex value)
@@ -369,6 +379,11 @@ FrequencyResponseDialog::FrequencyResponseDialog(const rf::Document& document, Q
             });
     layout->addWidget(markerPanel);
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close);
+    auto* annotationsButton = buttons->addButton(tr("Markers / limits..."), QDialogButtonBox::ActionRole);
+    annotationsButton->setObjectName("markersLimitsButton");
+    annotationsButton->setAutoDefault(false);
+    annotationsButton->setFocusPolicy(Qt::TabFocus);  // a click must not take the arrow keys
+    connect(annotationsButton, &QPushButton::clicked, this, [this] { showAnnotations(); });
     auto* exportButton = buttons->addButton(tr("Export plot PNG..."), QDialogButtonBox::ActionRole);
     exportButton->setObjectName("exportResponse");
     exportButton->setAutoDefault(false);
@@ -624,7 +639,8 @@ void FrequencyResponseDialog::setNetwork(const rf::Document& document)
         if (rangeChanged) constrainSweep();
         calculate();
     } else {
-        if (memoriesChanged) updateMemoryTraces();
+        if (memoriesChanged) updateMemoryTraces();  // also refreshes the annotations
+        else updateAnnotations();  // markers/limits edited, or only the analysis frequency moved
         updateMarker();
     }
 }
@@ -683,6 +699,8 @@ void FrequencyResponseDialog::calculate()
         // Clear stale traces and readouts; the invalid sweep is not a successful result.
         plot_->setResponse(rf::Sweep{}, {});
         plot_->setMemoryTraces({});
+        memorySamples_.clear();
+        updateAnnotations();
         status_->setText(tr("Cannot calculate response: %1").arg(e.what()));
         marker_->clear();
     }
@@ -725,6 +743,7 @@ void FrequencyResponseDialog::updateMemoryTraces()
 {
     std::vector<ResponsePlotWidget::MemoryTrace> traces;
     QStringList skipped;
+    memorySamples_.clear();
     if (!plot_->samples().empty()) {
         for (const auto& memory : document_.memories) {
             if (!memory.visible) continue;
@@ -743,6 +762,7 @@ void FrequencyResponseDialog::updateMemoryTraces()
                         : rf::sParameters(memory.components, frequency, sweep_.portOhms).s11;
                     trace.samples.push_back({frequency, {s11, 0, 0, 0}});
                 }
+                memorySamples_.emplace_back(memory.colorIndex, trace.samples);
                 traces.push_back(std::move(trace));
             } catch (const std::exception&) {
                 skipped << trace.name;  // e.g. a measured block that does not cover this sweep
@@ -752,7 +772,108 @@ void FrequencyResponseDialog::updateMemoryTraces()
     plot_->setMemoryTraces(std::move(traces));
     memoryNote_->setText(tr("Not shown for this sweep: %1").arg(skipped.join(QStringLiteral(", "))));
     memoryNote_->setVisible(!skipped.isEmpty());
+    updateAnnotations();  // limits and markers also read the memories' samples
     syncDivisionControl();  // the automatic scale may have grown to fit the held traces
+}
+
+rf::Complex FrequencyResponseDialog::memoryReflection(const rf::MemorizedNetwork& memory,
+                                                      double frequencyMHz) const
+{
+    return terminated_
+        ? rf::inputReflection(rf::memorizedDocument(document_, memory), frequencyMHz, sweep_.portOhms)
+        : rf::sParameters(memory.components, frequencyMHz, sweep_.portOhms).s11;
+}
+
+void FrequencyResponseDialog::updateAnnotations()
+{
+    // Memories that are drawn get a read-out column and a dot on every marker.
+    MarkersLimitsDialog::State state;
+    std::vector<const rf::MemorizedNetwork*> shown;
+    for (const auto& memory : document_.memories) {
+        if (!memory.visible) continue;
+        shown.push_back(&memory);
+        state.memoryNames << QString::fromStdString(memory.name);
+    }
+    state.markers = document_.responseMarkers;
+    state.limits = document_.responseLimits;
+    state.analysisMHz = document_.frequencyMHz;
+    state.sweepStartMHz = sweep_.startMHz;
+    state.sweepStopMHz = sweep_.stopMHz;
+    state.terminated = terminated_;
+
+    std::vector<ResponsePlotWidget::MarkerMark> marks;
+    for (const auto& marker : document_.responseMarkers) {
+        MarkerReadout readout;
+        ResponsePlotWidget::MarkerMark mark;
+        mark.name = QString::fromStdString(marker.name);
+        mark.frequencyMHz = marker.frequencyMHz;
+        try {
+            const rf::SParameters s = terminated_
+                ? rf::SParameters{rf::inputReflection(document_, marker.frequencyMHz, sweep_.portOhms), 0, 0, 0}
+                : rf::sParameters(document_.components, marker.frequencyMHz, sweep_.portOhms);
+            readout.s11Db = magnitude(s.s11);
+            readout.vswr = vswrText(s.s11);
+            readout.s21Db = terminated_ ? QStringLiteral("-") : magnitude(s.s21);
+            mark.s11 = s.s11;
+        } catch (const std::exception&) {  // e.g. outside the range of a measured block
+            readout.s11Db = readout.vswr = readout.s21Db = tr("n/a");
+        }
+        for (const auto* memory : shown) {
+            try {
+                const rf::Complex s11 = memoryReflection(*memory, marker.frequencyMHz);
+                readout.memoryS11Db << magnitude(s11);
+                mark.memoryS11.emplace_back(memoryColor(memory->colorIndex), s11);
+            } catch (const std::exception&) {
+                readout.memoryS11Db << tr("n/a");
+            }
+        }
+        state.markerReadouts.push_back(std::move(readout));
+        if (marker.visible) marks.push_back(std::move(mark));
+    }
+
+    std::vector<ResponsePlotWidget::LimitLine> lines;
+    for (const auto& limit : document_.responseLimits) {
+        LimitReadout readout;
+        const rf::LimitResult live = rf::checkLimit(limit, plot_->samples(), terminated_);
+        readout.live = limitText(live);
+        for (const auto* memory : shown) {
+            const auto found = std::find_if(memorySamples_.begin(), memorySamples_.end(),
+                [&](const auto& entry) { return entry.first == memory->colorIndex; });
+            readout.memories << (found == memorySamples_.end()
+                                     ? tr("n/a") : limitText(rf::checkLimit(limit, found->second, true)));
+        }
+        state.limitReadouts.push_back(std::move(readout));
+        if (!limit.visible) continue;
+        ResponsePlotWidget::LimitLine line;
+        line.name = QString::fromStdString(limit.name);
+        line.trace = limit.trace;
+        line.type = limit.type;
+        line.startMHz = limit.startMHz;
+        line.stopMHz = limit.stopMHz;
+        line.levelDb = limit.levelDb;
+        line.state = !live.evaluated ? ResponsePlotWidget::LimitLine::State::NotEvaluated
+            : live.pass ? ResponsePlotWidget::LimitLine::State::Pass
+                        : ResponsePlotWidget::LimitLine::State::Fail;
+        lines.push_back(std::move(line));
+    }
+    plot_->setMarkerMarks(std::move(marks));
+    plot_->setLimitLines(std::move(lines));
+    if (annotations_) annotations_->setState(state);
+}
+
+void FrequencyResponseDialog::showAnnotations()
+{
+    if (!annotations_) {
+        annotations_ = new MarkersLimitsDialog(this);
+        connect(annotations_, &MarkersLimitsDialog::markersChanged,
+                this, &FrequencyResponseDialog::markersChanged);
+        connect(annotations_, &MarkersLimitsDialog::limitsChanged,
+                this, &FrequencyResponseDialog::limitsChanged);
+    }
+    updateAnnotations();
+    annotations_->show();
+    annotations_->raise();
+    annotations_->activateWindow();
 }
 
 void FrequencyResponseDialog::renameMemory()
