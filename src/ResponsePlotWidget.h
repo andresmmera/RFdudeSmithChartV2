@@ -5,6 +5,9 @@
 #include <QColor>
 #include <QString>
 #include <QWidget>
+
+#include <optional>
+#include <utility>
 class ResponsePlotWidget final : public QWidget
 {
     Q_OBJECT
@@ -25,8 +28,30 @@ public:
     void setVswrMode(bool vswr);
     void setStabilityTraces(bool gmax, bool k, bool b1);
     void setMagnitudeScale(bool automatic, double ceilingDb, double floorDb, double divisionDb = 0);
+    /// @brief A user marker: a labelled vertical line with a dot on each S11 trace it reads.
+    struct MarkerMark
+    {
+        QString name;
+        double frequencyMHz = 0;
+        std::optional<rf::Complex> s11;                        ///< Live S11 at the marker.
+        std::vector<std::pair<QColor, rf::Complex>> memoryS11;  ///< S11 of each shown memory.
+    };
+    /// @brief A limit line. The level is in dB and is converted when the plot shows VSWR.
+    struct LimitLine
+    {
+        QString name;
+        rf::LimitTrace trace = rf::LimitTrace::S11;
+        rf::LimitType type = rf::LimitType::Maximum;
+        double startMHz = 0;
+        double stopMHz = 0;
+        double levelDb = 0;
+        enum class State { NotEvaluated, Pass, Fail } state = State::NotEvaluated;
+    };
+
     /// @brief Held S11 traces drawn in addition to the live response (empty clears them).
     void setMemoryTraces(std::vector<MemoryTrace> traces);
+    void setMarkerMarks(std::vector<MarkerMark> marks);
+    void setLimitLines(std::vector<LimitLine> lines);
     void setMarker(double frequencyMHz);
     void clearMarker();
     const std::vector<rf::ResponseSample>& samples() const { return samples_; }
@@ -54,6 +79,8 @@ private:
     rf::Sweep sweep_;
     std::vector<rf::ResponseSample> samples_;
     std::vector<MemoryTrace> memoryTraces_;
+    std::vector<MarkerMark> markerMarks_;
+    std::vector<LimitLine> limitLines_;
     double markerMHz_ = 1000;
     bool markerVisible_ = true;
     bool onePort_ = false;
@@ -75,6 +102,8 @@ private:
         return showS22_;
     }
     double levelOf(rf::Complex value) const;
+    /// Level of a limit in the units currently plotted; false if it cannot be drawn.
+    bool limitDisplayLevel(const LimitLine& line, double& level) const;
     bool showS11_ = true;
     bool showS12_ = false;
     bool showS21_ = true;

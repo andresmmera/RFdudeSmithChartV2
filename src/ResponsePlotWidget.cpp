@@ -192,6 +192,34 @@ void ResponsePlotWidget::setMemoryTraces(std::vector<MemoryTrace> traces)
     setResponse(sweep_, samples_, onePort_);  // the automatic scale must also fit the held traces
 }
 
+void ResponsePlotWidget::setMarkerMarks(std::vector<MarkerMark> marks)
+{
+    markerMarks_ = std::move(marks);
+    update();
+}
+
+void ResponsePlotWidget::setLimitLines(std::vector<LimitLine> lines)
+{
+    limitLines_ = std::move(lines);
+    update();
+}
+
+bool ResponsePlotWidget::limitDisplayLevel(const LimitLine& line, double& level) const
+{
+    // Only traces that exist in the current view get a limit line.
+    if (onePort_ && line.trace != rf::LimitTrace::S11) return false;
+    if (vswrMode_) {
+        if (line.trace == rf::LimitTrace::S12 || line.trace == rf::LimitTrace::S21) return false;
+        const double reflection = std::pow(10.0, line.levelDb / 20);
+        if (reflection >= 1) return false;
+        level = (1 + reflection) / (1 - reflection);
+    } else {
+        level = line.levelDb;
+    }
+    // A line outside the plotted range would be clamped onto the frame and mislead.
+    return level >= floorDb_ && level <= ceilingDb_;
+}
+
 void ResponsePlotWidget::setMarker(double frequencyMHz)
 {
     markerMHz_ = frequencyMHz;
@@ -400,6 +428,27 @@ void ResponsePlotWidget::paintEvent(QPaintEvent*)
     }
     painter.save();
     painter.setClipRect(area.adjusted(1, 1, -1, -1));
+    // Limit lines: dashed at the limit, with ticks on the forbidden side. Green while the live
+    // network meets the limit, red while it does not, grey when it cannot be evaluated.
+    for (const auto& line : limitLines_) {
+        double level = 0;
+        if (!limitDisplayLevel(line, level)) continue;
+        if (line.stopMHz < sweep_.startMHz || line.startMHz > sweep_.stopMHz) continue;
+        const double from = std::max(line.startMHz, sweep_.startMHz);
+        const double to = std::min(line.stopMHz, sweep_.stopMHz);
+        const QPointF left = pointForSample(from, level);
+        const QPointF right = pointForSample(to, level);
+        const QColor color = line.state == LimitLine::State::Pass ? QColor(30, 140, 60)
+            : line.state == LimitLine::State::Fail ? QColor(200, 30, 30) : QColor(100, 100, 100);
+        const double outward = line.type == rf::LimitType::Maximum ? -1 : 1;  // forbidden side
+        painter.setPen(QPen(color, 1.2));
+        painter.drawLine(left, left + QPointF(0, 7 * outward));
+        painter.drawLine(right, right + QPointF(0, 7 * outward));
+        for (double x = left.x() + 12; x < right.x() - 4; x += 12)
+            painter.drawLine(QPointF(x, left.y()), QPointF(x, left.y() + 5 * outward));
+        painter.setPen(QPen(color, 2.2, Qt::DashLine));
+        painter.drawLine(left, right);
+    }
     // Held S11 traces of memorized networks, drawn first so the live traces stay on top. Each has
     // a wide translucent halo: right after memorizing, the live trace coincides with the memory
     // and would otherwise hide it completely.
@@ -510,6 +559,31 @@ void ResponsePlotWidget::paintEvent(QPaintEvent*)
             painter.drawLine(area.left(), pointForStability(sweep_.startMHz, 0).y(),
                              area.right(), pointForStability(sweep_.stopMHz, 0).y());
         }
+    }
+    // User markers: dotted line, label, and a dot on every S11 trace that has a value there.
+    for (std::size_t i = 0; i < markerMarks_.size(); ++i) {
+        const auto& mark = markerMarks_[i];
+        if (mark.frequencyMHz < sweep_.startMHz || mark.frequencyMHz > sweep_.stopMHz) continue;
+        const QColor markColor(70, 70, 100);
+        const double x = pointForSample(mark.frequencyMHz, 0).x();
+        painter.setPen(QPen(markColor, 1, Qt::DotLine));
+        painter.drawLine(QPointF(x, area.top()), QPointF(x, area.bottom()));
+        const auto drawDot = [&](const QColor& dotColor, rf::Complex value) {
+            painter.setPen(QPen(dotColor, 1.6));
+            painter.setBrush(Qt::white);
+            painter.drawEllipse(pointForSample(mark.frequencyMHz, levelOf(value)), 4, 4);
+            painter.setBrush(Qt::NoBrush);
+        };
+        for (const auto& [dotColor, value] : mark.memoryS11) drawDot(dotColor, value);
+        if (mark.s11 && showS11_) drawDot(colors[0], *mark.s11);
+        // Labels are staggered over three rows so neighbouring markers do not overlap.
+        const auto metrics = painter.fontMetrics();
+        QRectF box(x + 3, area.top() + 3 + static_cast<double>(i % 3) * (metrics.height() + 2),
+                   metrics.horizontalAdvance(mark.name) + 6, metrics.height() + 1);
+        if (box.right() > area.right()) box.moveRight(x - 3);
+        painter.fillRect(box, QColor(255, 255, 255, 225));
+        painter.setPen(markColor);
+        painter.drawText(box, Qt::AlignCenter, mark.name);
     }
     if (markerVisible_ && markerMHz_ >= sweep_.startMHz && markerMHz_ <= sweep_.stopMHz) {
         const double x = pointForSample(markerMHz_, 0).x();
