@@ -725,6 +725,9 @@ void MainWindow::ensureFrequencyResponse()
                 [this](const std::vector<rf::ResponseMarker>& markers) {
                     change([markers](rf::Document& d) { d.responseMarkers = markers; });
                 });
+        connect(response_, &FrequencyResponseDialog::memoriesOnPlotChanged, this, [this](bool shown) {
+            change([shown](rf::Document& d) { d.responseMarkersOnMemories = shown; });
+        });
         connect(response_, &FrequencyResponseDialog::limitsChanged, this,
                 [this](const std::vector<rf::ResponseLimit>& limits) {
                     change([limits](rf::Document& d) { d.responseLimits = limits; });
