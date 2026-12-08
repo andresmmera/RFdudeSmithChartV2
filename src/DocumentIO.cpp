@@ -315,6 +315,8 @@ QByteArray toJson(const rf::Document& d)
         root.insert("referenceOverlay", measuredJson(*d.referenceOverlay));
     if (!memories.isEmpty())
         root.insert("memories", memories);
+    if (d.responseMarkersOnMemories)
+        root.insert("responseMarkersOnMemories", true);
     if (!d.responseMarkers.empty()) {
         QJsonArray markers;
         for (const auto& m : d.responseMarkers)
@@ -472,6 +474,7 @@ rf::Document fromJson(const QByteArray& data)
             ++position;
         }
     }
+    d.responseMarkersOnMemories = optionalBoolean(o, "responseMarkersOnMemories", false);
     if (o.contains("responseMarkers")) {
         if (!o.value("responseMarkers").isArray()
             || o.value("responseMarkers").toArray().size() > 1000)

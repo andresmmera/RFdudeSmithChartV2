@@ -612,6 +612,50 @@ void ResponsePlotWidget::paintEvent(QPaintEvent*)
         return crossings;
     };
     std::vector<QRectF> placedLabels;
+    // "name = value" in the units being plotted.
+    const auto readoutText = [this](const QString& name, double level) {
+        QString value;
+        if (vswrMode_)
+            value = std::isfinite(level) ? QLocale().toString(level, 'f', 2) + QStringLiteral(":1")
+                                         : QStringLiteral("inf");
+        else
+            value = level <= -100 ? QStringLiteral("< -100 dB")
+                                  : QLocale().toString(level, 'f', 1) + QStringLiteral(" dB");
+        return name + QStringLiteral(" = ") + value;
+    };
+    // Puts a label beside the dot at @p anchor: just above or below it, on the side of the marker
+    // line x where it crosses no trace and no earlier label.
+    const auto placeLabel = [&](double x, const QPointF& anchor, const QString& text,
+                                const QColor& color) {
+        const double textHeight = labelMetrics.height();
+        const double textWidth = labelMetrics.horizontalAdvance(text) + 4;
+        QRectF best;
+        double bestScore = std::numeric_limits<double>::infinity();
+        for (int tier = 0; tier < 2 && bestScore > 0; ++tier) {
+            const double dy = 6 + tier * (textHeight + 2);  // distance from the dot centre
+            const std::array<QRectF, 4> candidates{
+                QRectF(x + 5, anchor.y() - dy - textHeight, textWidth, textHeight),
+                QRectF(x + 5, anchor.y() + dy, textWidth, textHeight),
+                QRectF(x - 5 - textWidth, anchor.y() - dy - textHeight, textWidth, textHeight),
+                QRectF(x - 5 - textWidth, anchor.y() + dy, textWidth, textHeight)};
+            for (const QRectF& candidate : candidates) {
+                double score = tier * 0.5 + traceCrossings(candidate);
+                if (!area.contains(candidate)) score += 1e6;
+                for (const QRectF& placed : placedLabels)
+                    if (placed.intersects(candidate)) score += 1e4;
+                if (score < bestScore) {
+                    bestScore = score;
+                    best = candidate;
+                }
+            }
+        }
+        placedLabels.push_back(best);
+        painter.setFont(labelFont);
+        painter.fillRect(best, QColor(255, 255, 255, 205));
+        painter.setPen(color);
+        painter.drawText(best, Qt::AlignCenter, text);
+        painter.setFont(normalFont);
+    };
     for (std::size_t i = 0; i < markerMarks_.size(); ++i) {
         const auto& mark = markerMarks_[i];
         if (mark.frequencyMHz < sweep_.startMHz || mark.frequencyMHz > sweep_.stopMHz) continue;
@@ -629,56 +673,31 @@ void ResponsePlotWidget::paintEvent(QPaintEvent*)
         const bool liveDot = mark.s11 && showS11_;
         if (liveDot) drawDot(colors[0], *mark.s11);
 
-        // Label text: the name, plus the live S11 read-out in the units being plotted.
-        QString text = mark.name;
-        QPointF anchor;
+        // Labels: the live S11 first, then each memory's, in that memory's colour (a little
+        // darker so the text stays legible). Later labels step aside for earlier ones.
         if (liveDot) {
             const double level = levelOf(*mark.s11);
-            anchor = pointForSample(mark.frequencyMHz, level);
-            QString value;
-            if (vswrMode_)
-                value = std::isfinite(level) ? QLocale().toString(level, 'f', 2) + QStringLiteral(":1")
-                                             : QStringLiteral("inf");
-            else
-                value = level <= -100 ? QStringLiteral("< -100 dB")
-                                      : QLocale().toString(level, 'f', 1) + QStringLiteral(" dB");
-            text += QStringLiteral(" = ") + value;
+            placeLabel(x, pointForSample(mark.frequencyMHz, level),
+                       readoutText(mark.name, level), markColor);
         }
-        const double textHeight = labelMetrics.height();
-        const double textWidth = labelMetrics.horizontalAdvance(text) + 4;
-        QRectF best;
-        if (liveDot) {
-            double bestScore = std::numeric_limits<double>::infinity();
-            for (int tier = 0; tier < 2 && bestScore > 0; ++tier) {
-                const double dy = 6 + tier * (textHeight + 2);  // distance from the dot centre
-                const std::array<QRectF, 4> candidates{
-                    QRectF(x + 5, anchor.y() - dy - textHeight, textWidth, textHeight),
-                    QRectF(x + 5, anchor.y() + dy, textWidth, textHeight),
-                    QRectF(x - 5 - textWidth, anchor.y() - dy - textHeight, textWidth, textHeight),
-                    QRectF(x - 5 - textWidth, anchor.y() + dy, textWidth, textHeight)};
-                for (const QRectF& candidate : candidates) {
-                    double score = tier * 0.5 + traceCrossings(candidate);
-                    if (!area.contains(candidate)) score += 1e6;
-                    for (const QRectF& placed : placedLabels)
-                        if (placed.intersects(candidate)) score += 1e4;
-                    if (score < bestScore) {
-                        bestScore = score;
-                        best = candidate;
-                    }
-                }
-            }
-        } else {
-            // No live dot to sit next to (S11 hidden): name only, staggered along the top.
-            best = QRectF(x + 3, area.top() + 3 + static_cast<double>(i % 3) * (textHeight + 1),
-                          textWidth, textHeight);
-            if (best.right() > area.right()) best.moveRight(x - 3);
+        for (const auto& [dotColor, value] : mark.memoryS11) {
+            const double level = levelOf(value);
+            placeLabel(x, pointForSample(mark.frequencyMHz, level),
+                       readoutText(mark.name, level), dotColor.darker(130));
         }
-        placedLabels.push_back(best);
-        painter.setFont(labelFont);
-        painter.fillRect(best, QColor(255, 255, 255, 205));
-        painter.setPen(markColor);
-        painter.drawText(best, Qt::AlignCenter, text);
-        painter.setFont(normalFont);
+        if (!liveDot && mark.memoryS11.empty()) {
+            // Nothing to read out (S11 hidden, no memories): name only, staggered along the top.
+            const double textHeight = labelMetrics.height();
+            QRectF box(x + 3, area.top() + 3 + static_cast<double>(i % 3) * (textHeight + 1),
+                       labelMetrics.horizontalAdvance(mark.name) + 4, textHeight);
+            if (box.right() > area.right()) box.moveRight(x - 3);
+            placedLabels.push_back(box);
+            painter.setFont(labelFont);
+            painter.fillRect(box, QColor(255, 255, 255, 205));
+            painter.setPen(markColor);
+            painter.drawText(box, Qt::AlignCenter, mark.name);
+            painter.setFont(normalFont);
+        }
     }
     if (markerVisible_ && markerMHz_ >= sweep_.startMHz && markerMHz_ <= sweep_.stopMHz) {
         const double x = pointForSample(markerMHz_, 0).x();

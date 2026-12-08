@@ -190,6 +190,7 @@ struct Document
     bool referenceOverlayVisible = false;
     std::vector<MemorizedNetwork> memories;
     std::vector<ResponseMarker> responseMarkers;
+    bool responseMarkersOnMemories = false;  ///< Draw dots and read-outs of shown memories at markers.
     std::vector<ResponseLimit> responseLimits;
     bool operator==(const Document&) const = default;
 };
