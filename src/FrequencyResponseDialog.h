@@ -53,6 +53,7 @@ signals:
     /// @brief The user edited the markers / limits in the separate window.
     void markersChanged(const std::vector<rf::ResponseMarker>& markers);
     void limitsChanged(const std::vector<rf::ResponseLimit>& limits);
+    void memoriesOnPlotChanged(bool shown);
 
 private:
     void updateMemoryControls();

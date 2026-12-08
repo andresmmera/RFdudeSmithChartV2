@@ -8,6 +8,7 @@
 
 #include <vector>
 
+class QCheckBox;
 class QLabel;
 class QPushButton;
 class QTableWidget;
@@ -49,6 +50,7 @@ public:
         double sweepStartMHz = 100;  ///< Defaults of a new limit.
         double sweepStopMHz = 2000;
         bool terminated = true;
+        bool memoriesOnPlot = false;  ///< Show markers on the memorized traces in the plot.
     };
 
     explicit MarkersLimitsDialog(QWidget* parent = nullptr);
@@ -57,6 +59,7 @@ public:
 signals:
     void markersChanged(const std::vector<rf::ResponseMarker>& markers);
     void limitsChanged(const std::vector<rf::ResponseLimit>& limits);
+    void memoriesOnPlotChanged(bool shown);
 
 private:
     void rebuildMarkers();
@@ -79,6 +82,7 @@ private:
     QTableWidget* markerTable_;
     QTableWidget* limitTable_;
     QPushButton* addMarker_;
+    QCheckBox* memoriesOnPlot_;
     QPushButton* addLimit_;
     QLabel* note_;
 };

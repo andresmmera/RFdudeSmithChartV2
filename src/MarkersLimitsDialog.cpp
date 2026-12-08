@@ -87,6 +87,11 @@ MarkersLimitsDialog::MarkersLimitsDialog(QWidget* parent) : QDialog(parent)
     addMarker_ = new QPushButton(tr("Add marker at analysis frequency"));
     addMarker_->setObjectName("addMarker");
     markerButtons->addWidget(addMarker_);
+    memoriesOnPlot_ = new QCheckBox(tr("Show markers on memorized traces"));
+    memoriesOnPlot_->setObjectName("markersOnMemories");
+    memoriesOnPlot_->setToolTip(tr("Draw a dot and a read-out on the plot for each memorized trace "
+                                   "that is shown. The table always lists their values."));
+    markerButtons->addWidget(memoriesOnPlot_);
     markerButtons->addStretch(1);
     markerLayout->addLayout(markerButtons);
     tabs->addTab(markerPage, tr("Markers"));
@@ -114,6 +119,8 @@ MarkersLimitsDialog::MarkersLimitsDialog(QWidget* parent) : QDialog(parent)
 
     connect(addMarker_, &QPushButton::clicked, this, [this] { addMarker(); });
     connect(addLimit_, &QPushButton::clicked, this, [this] { addLimit(); });
+    connect(memoriesOnPlot_, &QCheckBox::toggled, this,
+            [this](bool shown) { emit memoriesOnPlotChanged(shown); });
 
     // Show / Name cells. Readout cells are updated with signals blocked, so only user edits
     // reach these handlers.
@@ -165,6 +172,10 @@ void MarkersLimitsDialog::setState(const State& state)
     terminated_ = state.terminated;
     markerReadouts_ = state.markerReadouts;
     limitReadouts_ = state.limitReadouts;
+    {
+        const QSignalBlocker block(memoriesOnPlot_);  // only the user's clicks are reported
+        memoriesOnPlot_->setChecked(state.memoriesOnPlot);
+    }
     const bool namesChanged = memoryNames_ != state.memoryNames;
     memoryNames_ = state.memoryNames;
     // Rebuild only when the lists themselves differ from what the tables already show.

@@ -800,6 +800,7 @@ void FrequencyResponseDialog::updateAnnotations()
     state.sweepStartMHz = sweep_.startMHz;
     state.sweepStopMHz = sweep_.stopMHz;
     state.terminated = terminated_;
+    state.memoriesOnPlot = document_.responseMarkersOnMemories;
 
     std::vector<ResponsePlotWidget::MarkerMark> marks;
     for (const auto& marker : document_.responseMarkers) {
@@ -821,8 +822,9 @@ void FrequencyResponseDialog::updateAnnotations()
         for (const auto* memory : shown) {
             try {
                 const rf::Complex s11 = memoryReflection(*memory, marker.frequencyMHz);
-                readout.memoryS11Db << magnitude(s11);
-                mark.memoryS11.emplace_back(memoryColor(memory->colorIndex), s11);
+                readout.memoryS11Db << magnitude(s11);  // the table always lists the memories
+                if (document_.responseMarkersOnMemories)  // the plot only on request: it can clutter
+                    mark.memoryS11.emplace_back(memoryColor(memory->colorIndex), s11);
             } catch (const std::exception&) {
                 readout.memoryS11Db << tr("n/a");
             }
@@ -869,6 +871,8 @@ void FrequencyResponseDialog::showAnnotations()
                 this, &FrequencyResponseDialog::markersChanged);
         connect(annotations_, &MarkersLimitsDialog::limitsChanged,
                 this, &FrequencyResponseDialog::limitsChanged);
+        connect(annotations_, &MarkersLimitsDialog::memoriesOnPlotChanged,
+                this, &FrequencyResponseDialog::memoriesOnPlotChanged);
     }
     updateAnnotations();
     annotations_->show();
