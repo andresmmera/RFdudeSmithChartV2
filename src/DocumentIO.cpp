@@ -315,6 +315,23 @@ QByteArray toJson(const rf::Document& d)
         root.insert("referenceOverlay", measuredJson(*d.referenceOverlay));
     if (!memories.isEmpty())
         root.insert("memories", memories);
+    if (!d.responseMarkers.empty()) {
+        QJsonArray markers;
+        for (const auto& m : d.responseMarkers)
+            markers.append(QJsonObject{{"name", QString::fromStdString(m.name)},
+                                       {"frequencyMHz", m.frequencyMHz}, {"visible", m.visible}});
+        root.insert("responseMarkers", markers);
+    }
+    if (!d.responseLimits.empty()) {
+        QJsonArray limits;
+        for (const auto& l : d.responseLimits)
+            limits.append(QJsonObject{{"name", QString::fromStdString(l.name)},
+                                      {"trace", static_cast<int>(l.trace)},
+                                      {"type", static_cast<int>(l.type)},
+                                      {"startMHz", l.startMHz}, {"stopMHz", l.stopMHz},
+                                      {"levelDb", l.levelDb}, {"visible", l.visible}});
+        root.insert("responseLimits", limits);
+    }
     return QJsonDocument(root).toJson(QJsonDocument::Indented);
 }
 
@@ -453,6 +470,36 @@ rf::Document fromJson(const QByteArray& data)
             }
             d.memories.push_back(std::move(memory));
             ++position;
+        }
+    }
+    if (o.contains("responseMarkers")) {
+        if (!o.value("responseMarkers").isArray()
+            || o.value("responseMarkers").toArray().size() > 1000)
+            fail("Missing or invalid responseMarkers array.");
+        for (const auto entry : o.value("responseMarkers").toArray()) {
+            if (!entry.isObject()) fail("Invalid marker entry.");
+            const auto m = entry.toObject();
+            d.responseMarkers.push_back({text(m, "name").toStdString(),
+                                         number(m, "frequencyMHz"),
+                                         optionalBoolean(m, "visible", true)});
+        }
+    }
+    if (o.contains("responseLimits")) {
+        if (!o.value("responseLimits").isArray()
+            || o.value("responseLimits").toArray().size() > 1000)
+            fail("Missing or invalid responseLimits array.");
+        for (const auto entry : o.value("responseLimits").toArray()) {
+            if (!entry.isObject()) fail("Invalid limit entry.");
+            const auto l = entry.toObject();
+            rf::ResponseLimit limit;
+            limit.name = text(l, "name").toStdString();
+            limit.trace = static_cast<rf::LimitTrace>(integer(l, "trace"));
+            limit.type = static_cast<rf::LimitType>(integer(l, "type"));
+            limit.startMHz = number(l, "startMHz");
+            limit.stopMHz = number(l, "stopMHz");
+            limit.levelDb = number(l, "levelDb");
+            limit.visible = optionalBoolean(l, "visible", true);
+            d.responseLimits.push_back(std::move(limit));
         }
     }
     rf::validate(d);
