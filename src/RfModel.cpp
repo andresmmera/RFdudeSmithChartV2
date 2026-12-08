@@ -301,6 +301,30 @@ void validate(const Document& d)
                 throw std::invalid_argument("A memorized measured load requires one-port data.");
         }
     }
+    if (d.responseMarkers.size() > maxResponseMarkers)
+        throw std::invalid_argument("At most " + std::to_string(maxResponseMarkers)
+                                    + " markers can be placed.");
+    for (const auto& m : d.responseMarkers) {
+        positive(m.frequencyMHz, "Marker frequency");
+        if (m.name.size() > 200)
+            throw std::invalid_argument("A marker name is too long.");
+    }
+    if (d.responseLimits.size() > maxResponseLimits)
+        throw std::invalid_argument("At most " + std::to_string(maxResponseLimits)
+                                    + " limits can be defined.");
+    for (const auto& l : d.responseLimits) {
+        positive(l.startMHz, "Limit start frequency");
+        positive(l.stopMHz, "Limit stop frequency");
+        if (l.stopMHz < l.startMHz)
+            throw std::invalid_argument("A limit's stop frequency must not precede its start.");
+        if (!std::isfinite(l.levelDb) || l.levelDb < -150 || l.levelDb > 150)
+            throw std::invalid_argument("A limit level must be between -150 dB and 150 dB.");
+        if (static_cast<int>(l.trace) < 0 || static_cast<int>(l.trace) > 3
+            || static_cast<int>(l.type) < 0 || static_cast<int>(l.type) > 1)
+            throw std::invalid_argument("A limit has an invalid trace or type.");
+        if (l.name.size() > 200)
+            throw std::invalid_argument("A limit name is too long.");
+    }
 }
 
 MemorizedNetwork memorize(const Document& d)

@@ -110,6 +110,35 @@ struct MemorizedNetwork
 
 inline constexpr std::size_t maxMemorizedNetworks = 50;
 
+/// @brief A named frequency on the response plot, read out in the markers window.
+struct ResponseMarker
+{
+    std::string name;
+    double frequencyMHz = 1000;
+    bool visible = true;  ///< Drawn on the plot; the readout is always available.
+    bool operator==(const ResponseMarker&) const = default;
+};
+
+enum class LimitTrace { S11 = 0, S12, S21, S22 };
+enum class LimitType { Maximum = 0, Minimum };
+
+/// @brief A pass/fail limit on one S-parameter magnitude over a frequency range.
+/// Maximum: the trace must stay at or below levelDb. Minimum: at or above it.
+struct ResponseLimit
+{
+    std::string name;
+    LimitTrace trace = LimitTrace::S11;
+    LimitType type = LimitType::Maximum;
+    double startMHz = 100;
+    double stopMHz = 2000;
+    double levelDb = -10;
+    bool visible = true;  ///< Drawn on the plot; the pass/fail result is always available.
+    bool operator==(const ResponseLimit&) const = default;
+};
+
+inline constexpr std::size_t maxResponseMarkers = 20;
+inline constexpr std::size_t maxResponseLimits = 20;
+
 struct Document
 {
     std::string title = "Untitled network";
@@ -160,6 +189,8 @@ struct Document
     std::optional<TouchstoneData> referenceOverlay;
     bool referenceOverlayVisible = false;
     std::vector<MemorizedNetwork> memories;
+    std::vector<ResponseMarker> responseMarkers;
+    std::vector<ResponseLimit> responseLimits;
     bool operator==(const Document&) const = default;
 };
 
