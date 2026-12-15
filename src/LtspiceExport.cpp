@@ -19,6 +19,13 @@ QString number(double value)
     return QString::number(value, 'g', 17);
 }
 
+/// The generated annotations come from UI text that uses the Ω symbol; the exported file
+/// keeps the plain "ohm" it always had. User text such as the title is not touched.
+QString ascii(QString value)
+{
+    return value.replace(QChar(0x3A9), QStringLiteral("ohm"));
+}
+
 QString positive(double value)
 {
     if (value <= 0)
@@ -47,8 +54,6 @@ public:
         // Each ASC record is one line. User titles must not inject extra records;
         // ';' is an annotation, while '!' introduces a SPICE directive.
         value.replace('\r', ' ').replace('\n', ' ').replace('\t', ' ');
-        // LTspice reads .asc text in the system code page, so keep the file plain ASCII.
-        value.replace(QChar(0x3A9), QStringLiteral("ohm"));
         lines << QString("TEXT %1 %2 Left 2 %3%4")
             .arg(x).arg(y).arg(directive ? "!" : ";", value);
     }
@@ -207,7 +212,7 @@ QByteArray schematic(const rf::Document& document)
     s.text(32, 16, QString::fromStdString(document.title));
     s.text(32, 48, QString("RFdude: %1 MHz; chart Z0 = %2 ohm; goal = %3 (annotation only)")
         .arg(number(document.frequencyMHz), number(document.referenceOhms),
-             impedanceText(rf::Impedance::fromOhms(document.goalOhms))));
+             ascii(impedanceText(rf::Impedance::fromOhms(document.goalOhms)))));
     s.text(32, 80, "Source -> reversed component order -> starting impedance load.");
     s.lines << "SYMBOL voltage 64 240 R0" << "SYMATTR InstName Vdrive"
             << "SYMATTR Value AC 1";
@@ -226,7 +231,7 @@ QByteArray schematic(const rf::Document& document)
             .arg(QString::fromStdString(rf::connectionName(c.connection))));
         QString line;
         int textY = 688;
-        for (const auto& word : componentDescription(c).split(' ')) {
+        for (const auto& word : ascii(componentDescription(c)).split(' ')) {
             if (!line.isEmpty() && line.size() + word.size() + 1 > 44) {
                 s.text(x + 16, textY, line);
                 textY += 32;
@@ -257,7 +262,7 @@ QByteArray schematic(const rf::Document& document)
     }
     s.flag(end, y);
     s.text(end + 32, 560, "Starting impedance: "
-        + impedanceText(rf::Impedance::fromOhms(document.startOhms)));
+        + ascii(impedanceText(rf::Impedance::fromOhms(document.startOhms))));
     s.text(32, 800, "Reactive load and microstrip loss pads are equivalent only at the exported frequency. No finite-Q component losses.");
     // LTspice defaults complex AC measurements to dB/phase, even for re()/im().
     // Cartesian formatting makes the log report actual ohms and linear Gamma.
