@@ -79,7 +79,7 @@ std::optional<rf::Document> runWizard(QDialog& dialog, QVBoxLayout* layout,
             next.qCurves = original.qCurves || generated.qCurves;
             const auto evaluation = rf::evaluate(next);
             QString text = QString::fromStdString(next.title)
-                           + QString("\nFrequency: %1 MHz; Z0: %2 ohm\nStart: %3\nGoal: %4\n\n")
+                           + QString("\nFrequency: %1 MHz; Z0: %2 Ω\nStart: %3\nGoal: %4\n\n")
                                  .arg(next.frequencyMHz, 0, 'g', 9).arg(next.referenceOhms, 0, 'g', 9)
                                  .arg(impedanceText(rf::Impedance::fromOhms(next.startOhms)),
                                       impedanceText(rf::Impedance::fromOhms(next.goalOhms)));
@@ -208,10 +208,10 @@ std::optional<rf::Document> matchWizard(QWidget* parent, const rf::Document& doc
     QObject::connect(sections, &QSpinBox::valueChanged, sections, updateControls);
     QObject::connect(weighting, &QComboBox::currentIndexChanged, weighting, updateControls);
     updateControls();
-    auto* startR = field(form, "Starting resistance (ohm)", "matchStartR", document.startOhms.real(), 0);
-    auto* startX = field(form, "Starting reactance (ohm)", "matchStartX", document.startOhms.imag(), -1e12);
-    auto* goalR = field(form, "Goal resistance (ohm)", "matchGoalR", document.goalOhms.real());
-    auto* goalX = field(form, "Goal reactance (ohm)", "matchGoalX", document.goalOhms.imag(), -1e12);
+    auto* startR = field(form, "Starting resistance (Ω)", "matchStartR", document.startOhms.real(), 0);
+    auto* startX = field(form, "Starting reactance (Ω)", "matchStartX", document.startOhms.imag(), -1e12);
+    auto* goalR = field(form, "Goal resistance (Ω)", "matchGoalR", document.goalOhms.real());
+    auto* goalX = field(form, "Goal reactance (Ω)", "matchGoalX", document.goalOhms.imag(), -1e12);
     auto* frequency = addFrequencyRow(form, "Design frequency", "matchFrequency", document.frequencyMHz);
     layout->addWidget(note);
     return runWizard(dialog, layout, document, [&] {
@@ -252,7 +252,7 @@ std::optional<rf::Document> filterWizard(QWidget* parent, const rf::Document& do
     order->setRange(3, 15);
     order->setValue(3);
     form->addRow("Order (3-15; even rounds up to odd)", order);
-    auto* impedance = field(form, "Termination / chart impedance (ohm)", "filterImpedance",
+    auto* impedance = field(form, "Termination / chart impedance (Ω)", "filterImpedance",
                             document.referenceOhms);
     auto* note = new QLabel("Legacy simple filter synthesis: odd-order Chebyshev LC ladder, "
                             "equal real start/goal terminations. The preview shows the effective "

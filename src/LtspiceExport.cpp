@@ -47,6 +47,8 @@ public:
         // Each ASC record is one line. User titles must not inject extra records;
         // ';' is an annotation, while '!' introduces a SPICE directive.
         value.replace('\r', ' ').replace('\n', ' ').replace('\t', ' ');
+        // LTspice reads .asc text in the system code page, so keep the file plain ASCII.
+        value.replace(QChar(0x3A9), QStringLiteral("ohm"));
         lines << QString("TEXT %1 %2 Left 2 %3%4")
             .arg(x).arg(y).arg(directive ? "!" : ";", value);
     }

@@ -606,7 +606,7 @@ void MainWindow::refresh()
 {
     setWindowTitle(QString("%1[*] - RFdude Smith Chart V2").arg(QString::fromStdString(document_.title)));
     setWindowModified(isModified());
-    summary_->setText(tr("%1\nFrequency: %2 MHz     Z0: %3 ohm     Tune: %4%\nStart: %5     Goal: %6")
+    summary_->setText(tr("%1\nFrequency: %2 MHz     Z0: %3 Ω     Tune: %4%\nStart: %5     Goal: %6")
         .arg(QString::fromStdString(document_.title), number(document_.frequencyMHz),
              number(document_.referenceOhms), number(document_.tunePercent),
              impedanceText(rf::startingImpedance(document_), document_.polar)

@@ -131,7 +131,7 @@ QDialogButtonBox* buttons(QDialog& dialog, QVBoxLayout* layout)
 
 QString measuredDescription(const rf::TouchstoneData& data)
 {
-    return QString("Touchstone %1, %2, %3 ohm, %4-%5 MHz (%6 samples)")
+    return QString("Touchstone %1, %2, %3 Ω, %4-%5 MHz (%6 samples)")
         .arg(QString::fromStdString(data.name),
              data.ports == 1 ? "one-port load" : "P1=input / P2=load",
              QString::number(data.referenceOhms, 'g', 7),
@@ -157,18 +157,18 @@ static QString componentDescriptionBase(const rf::Component& c, int decimals)
     switch (c.kind) {
     case rf::Kind::Measured:
         return measuredDescription(c.measured);
-    case rf::Kind::Resistor: return QString("R %1 ohm").arg(n(c.resistance));
+    case rf::Kind::Resistor: return QString("R %1 Ω").arg(n(c.resistance));
     case rf::Kind::Capacitor: return QString("C %1 pF").arg(n(c.capacitancePf));
     case rf::Kind::Inductor: return QString("L %1 nH").arg(n(c.inductanceNh));
     case rf::Kind::Line:
-        return QString("TL %1 ohm, %2 deg @ %3 MHz")
+        return QString("TL %1 Ω, %2 deg @ %3 MHz")
             .arg(n(c.lineOhms), n(c.lengthDegrees), n(c.referenceMHz));
     case rf::Kind::Transformer:
         return QString("Ideal transformer %1:1 (source:load)").arg(n(c.turnsRatio));
     case rf::Kind::Coax:
     case rf::Kind::Microstrip: {
         const auto parameters = rf::lineParameters(c);
-        QString result = QString("%1 %2 ohm, %3 deg @ %4 MHz")
+        QString result = QString("%1 %2 Ω, %3 deg @ %4 MHz")
             .arg(c.kind == rf::Kind::Coax ? "Coax" : "Microstrip",
                  n(parameters.impedanceOhms), n(parameters.lengthDegrees), n(c.referenceMHz));
         if (c.lengthMode == rf::LengthMode::Physical)
@@ -184,7 +184,7 @@ static QString componentDescriptionBase(const rf::Component& c, int decimals)
     }
     case rf::Kind::SeriesRlc:
     case rf::Kind::ParallelRlc:
-        return QString("%1: %2 ohm, %3 nH, %4 pF (tune %5)")
+        return QString("%1: %2 Ω, %3 nH, %4 pF (tune %5)")
             .arg(QString::fromStdString(rf::kindName(c.kind)), n(c.resistance),
                  n(c.inductanceNh), n(c.capacitancePf),
                  c.tune == rf::Tune::Resistance ? "R" : c.tune == rf::Tune::Inductance ? "L" : "C");
@@ -232,10 +232,10 @@ std::optional<rf::Component> editComponent(QWidget* parent, const rf::Component&
     auto* connection = new QComboBox;
     connection->setObjectName("componentConnection");
     form->addRow("Connection", connection);
-    auto* resistance = field(form, "Resistance (ohm)", original.resistance, "resistance");
+    auto* resistance = field(form, "Resistance (Ω)", original.resistance, "resistance");
     auto* inductance = field(form, "Inductance (nH)", original.inductanceNh, "inductance");
     auto* capacitance = field(form, "Capacitance (pF)", original.capacitancePf, "capacitance");
-    auto* lineOhms = field(form, "Line impedance (ohm)", original.lineOhms, "lineOhms");
+    auto* lineOhms = field(form, "Line impedance (Ω)", original.lineOhms, "lineOhms");
     auto* length = field(form, "Electrical length (deg)", original.lengthDegrees, "length", 0, 36000);
     auto* reference = addFrequencyRow(form, "Length reference", "lineFrequency", original.referenceMHz);
     auto* ratio = field(form, "Turns ratio (source : load = N : 1)", original.turnsRatio,
@@ -257,7 +257,7 @@ std::optional<rf::Component> editComponent(QWidget* parent, const rf::Component&
     auto* width = field(form, "Strip width (mm)", original.stripWidthMm, "stripWidth", 1e-6, 1e8, 2);
     auto* dk = field(form, "Substrate Dk", original.substrateDk, "substrateDk", 1, 128, 1);
     auto* df = field(form, "Loss tangent / DF", original.lossTangent, "lossTangent", 0, 0.1, 2);
-    auto* target = field(form, "Target impedance (ohm)", original.lineOhms, "targetImpedance");
+    auto* target = field(form, "Target impedance (Ω)", original.lineOhms, "targetImpedance");
     auto* solve = new QPushButton("Calculate width from target impedance");
     solve->setObjectName("calculateWidth");
     solve->setAutoDefault(false);
@@ -441,7 +441,7 @@ std::optional<rf::Component> editComponent(QWidget* parent, const rf::Component&
                                     .arg(value.turnsRatio * value.turnsRatio, 0, 'g', 8));
             } else if (rf::isTransmissionLine(value.kind)) {
                 const auto p = rf::lineParameters(value);
-                QString message = QString("Z0: %1 ohm\nElectrical length: %2 deg @ %3 MHz")
+                QString message = QString("Z0: %1 Ω\nElectrical length: %2 deg @ %3 MHz")
                     .arg(p.impedanceOhms, 0, 'g', 6).arg(p.lengthDegrees, 0, 'g', 6)
                     .arg(value.referenceMHz, 0, 'g', 6);
                 if (value.kind == rf::Kind::Microstrip) {
@@ -517,7 +517,7 @@ std::optional<rf::Document> editSettings(QWidget* parent, const rf::Document& or
     title->setObjectName("networkTitle");
     form->addRow("Title", title);
     auto* frequency = addFrequencyRow(form, "Frequency", "frequency", original.frequencyMHz);
-    auto* z0 = field(form, "Chart reference Z0 (ohm)", original.referenceOhms, "z0");
+    auto* z0 = field(form, "Chart reference Z0 (Ω)", original.referenceOhms, "z0");
     auto* referenceOverlay = new QCheckBox("Show imported reference Touchstone overlay");
     referenceOverlay->setObjectName("referenceOverlayVisible");
     referenceOverlay->setChecked(original.referenceOverlay.has_value()
@@ -525,8 +525,8 @@ std::optional<rf::Document> editSettings(QWidget* parent, const rf::Document& or
     referenceOverlay->setEnabled(original.referenceOverlay.has_value());
     form->addRow(referenceOverlay);
     form = section(leftColumn, "Load and goal impedance");
-    auto* startR = field(form, "Starting resistance (ohm)", original.startOhms.real(), "startR", 0);
-    auto* startX = field(form, "Starting reactance (ohm)", original.startOhms.imag(), "startX", -1e12);
+    auto* startR = field(form, "Starting resistance (Ω)", original.startOhms.real(), "startR", 0);
+    auto* startX = field(form, "Starting reactance (Ω)", original.startOhms.imag(), "startX", -1e12);
     auto* measuredLoad = new QCheckBox("Use imported one-port load");
     measuredLoad->setObjectName("useMeasuredLoad");
     measuredLoad->setChecked(original.measuredLoad.has_value());
@@ -538,8 +538,8 @@ std::optional<rf::Document> editSettings(QWidget* parent, const rf::Document& or
     };
     QObject::connect(measuredLoad, &QCheckBox::toggled, &dialog, loadState);
     loadState();
-    auto* goalR = field(form, "Goal resistance (ohm)", original.goalOhms.real(), "goalR");
-    auto* goalX = field(form, "Goal reactance (ohm)", original.goalOhms.imag(), "goalX", -1e12);
+    auto* goalR = field(form, "Goal resistance (Ω)", original.goalOhms.real(), "goalR");
+    auto* goalX = field(form, "Goal reactance (Ω)", original.goalOhms.imag(), "goalX", -1e12);
     form = section(leftColumn, "Tuning and frequency presets");
     auto* step = field(form, "Tuning step (%)", original.tunePercent, "step", 0.000001, 99.999);
     std::array<QDoubleSpinBox*, 3> presets{};

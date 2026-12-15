@@ -34,9 +34,9 @@ QString impedanceText(const rf::Impedance& z, bool polar, int decimals)
     if (z.isOpen()) return QStringLiteral("Open circuit");
     const auto value = z.ohms();
     if (polar)
-        return QString("%1 ohm @ %2 deg").arg(numeric(std::abs(value), decimals),
+        return QString("%1 Ω @ %2 deg").arg(numeric(std::abs(value), decimals),
                                               numeric(std::arg(value) * 180 / std::numbers::pi, decimals));
-    return QString("%1 %2 j%3 ohm").arg(numeric(value.real(), decimals),
+    return QString("%1 %2 j%3 Ω").arg(numeric(value.real(), decimals),
                                         value.imag() < 0 ? "-" : "+", numeric(std::abs(value.imag()), decimals));
 }
 

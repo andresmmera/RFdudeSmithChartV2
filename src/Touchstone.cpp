@@ -61,7 +61,7 @@ void validate(const TouchstoneData& data)
     if (data.ports != 1 && data.ports != 2) fail("only one or two ports are supported.");
     if (data.name.empty() || data.name.size() > 1024) fail("invalid dataset name.");
     if (!std::isfinite(data.referenceOhms) || data.referenceOhms <= 0 || data.referenceOhms > 1e12)
-        fail("reference must be real, positive and at most 1e12 ohms.");
+        fail("reference must be real, positive and at most 1e12 Ω.");
     if (data.samples.empty() || data.samples.size() > 100000)
         fail("dataset must have 1 to 100000 samples.");
     double previous = 0;
