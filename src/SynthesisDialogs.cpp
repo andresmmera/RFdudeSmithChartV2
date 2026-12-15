@@ -10,6 +10,8 @@
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
 #include <QFormLayout>
+#include <QGroupBox>
+#include <QHBoxLayout>
 #include <QLabel>
 #include <QPlainTextEdit>
 #include <QPushButton>
@@ -30,6 +32,39 @@ QDoubleSpinBox* field(QFormLayout* form, const QString& label, const QString& na
     spin->setKeyboardTracking(false);
     form->addRow(label, spin);
     return spin;
+}
+
+/// A group box holding one impedance on a single line: R [..] + jX [..] ohm.
+struct ImpedanceBox {
+    QGroupBox* box;
+    QDoubleSpinBox* resistance;
+    QDoubleSpinBox* reactance;
+};
+
+ImpedanceBox impedanceBox(const QString& title, const QString& resistanceName,
+                          const QString& reactanceName, double resistance, double reactance,
+                          double minimumResistance)
+{
+    const auto spin = [](const QString& name, const QString& tip, double value, double minimum) {
+        auto* result = new QDoubleSpinBox;
+        result->setObjectName(name);
+        result->setToolTip(tip);
+        result->setDecimals(1);
+        result->setRange(minimum, 1e12);
+        result->setValue(value);
+        result->setKeyboardTracking(false);
+        return result;
+    };
+    auto* box = new QGroupBox(title);
+    auto* row = new QHBoxLayout(box);
+    auto* r = spin(resistanceName, "Resistance (Ω)", resistance, minimumResistance);
+    auto* x = spin(reactanceName, "Reactance (Ω)", reactance, -1e12);
+    row->addWidget(new QLabel("R"));
+    row->addWidget(r, 1);
+    row->addWidget(new QLabel("+ jX"));
+    row->addWidget(x, 1);
+    row->addWidget(new QLabel("Ω"));
+    return {box, r, x};
 }
 
 QComboBox* choices(QFormLayout* form, const QString& label, const QString& name,
@@ -132,29 +167,47 @@ std::optional<rf::Document> matchWizard(QWidget* parent, const rf::Document& doc
                          {"Lumped low-pass", "Lumped high-pass", "Quarter-wave transformer",
                           "Single stub", "Double stub", "Pi network", "Tee network",
                           "Tapped resonator", "Double-tapped resonator"});
+    auto* frequency = addFrequencyRow(form, "Design frequency", "matchFrequency", document.frequencyMHz);
+    // Start and goal impedances sit side by side, each with R + jX on one line.
+    auto* terminations = new QHBoxLayout;
+    layout->addLayout(terminations);
+    const auto start = impedanceBox("Starting impedance", "matchStartR", "matchStartX",
+                                    document.startOhms.real(), document.startOhms.imag(), 0);
+    const auto goal = impedanceBox("Goal impedance", "matchGoalR", "matchGoalX",
+                                   document.goalOhms.real(), document.goalOhms.imag(), 1e-9);
+    terminations->addWidget(start.box);
+    terminations->addWidget(goal.box);
+    auto* startR = start.resistance;
+    auto* startX = start.reactance;
+    auto* goalR = goal.resistance;
+    auto* goalX = goal.reactance;
+    // Topology-specific options; the whole box is hidden when the topology has none.
+    auto* settingsBox = new QGroupBox("Settings");
+    auto* settings = new QFormLayout(settingsBox);
+    layout->addWidget(settingsBox);
     auto* sections = new QSpinBox;
     sections->setObjectName("matchSections");
     sections->setRange(1, 10);
     sections->setValue(1);
-    form->addRow("Sections (1-10)", sections);
-    auto* stub = choices(form, "Stub termination", "matchStub", {"Open", "Shorted"});
-    auto* reactance = choices(form, "Start reactance matching", "matchReactance",
+    settings->addRow("Sections (1-10)", sections);
+    auto* stub = choices(settings, "Stub termination", "matchStub", {"Open", "Shorted"});
+    auto* reactance = choices(settings, "Start reactance matching", "matchReactance",
                               {"Lumped L/C", "Lambda/8 line"});
-    auto* weighting = choices(form, "Section weighting", "matchWeighting",
+    auto* weighting = choices(settings, "Section weighting", "matchWeighting",
                               {"Equal ratio", "Binomial (maximally flat)", "Chebyshev (equiripple)"});
-    auto* ripple = field(form, "Max reflection coefficient", "matchRipple", 0.05, 0.001, 1);
+    auto* ripple = field(settings, "Max reflection coefficient", "matchRipple", 0.05, 0.001, 1);
     ripple->setDecimals(3);
-    auto* halfBands = choices(form, "Network type (goal side first)", "matchHalves",
+    auto* halfBands = choices(settings, "Network type (goal side first)", "matchHalves",
                               {"LP-LP", "LP-HP", "HP-LP", "HP-HP"});
-    auto* tap = choices(form, "Tapped element", "matchTap",
+    auto* tap = choices(settings, "Tapped element", "matchTap",
                         {"Capacitor (tapped-C)", "Inductor (tapped-L)"});
-    auto* loadedQ = field(form, "Loaded Q", "matchQ", 5, 0.1, 100);
+    auto* loadedQ = field(settings, "Loaded Q", "matchQ", 5, 0.1, 100);
     loadedQ->setDecimals(2);
-    auto* tapInductance = field(form, "Tap inductor (nH)", "matchTapInductance", 10, 0, 1e6);
+    auto* tapInductance = field(settings, "Tap inductor (nH)", "matchTapInductance", 10, 0, 1e6);
     tapInductance->setDecimals(2);
     auto* note = new QLabel;
     note->setWordWrap(true);
-    const auto updateControls = [form, type, sections, stub, reactance, weighting, ripple, halfBands, tap, loadedQ, tapInductance, note] {
+    const auto updateControls = [settings, settingsBox, type, sections, stub, reactance, weighting, ripple, halfBands, tap, loadedQ, tapInductance, note] {
         // Indexed like rf::MatchType.
         static const QStringList details = {
                                              "Legacy MatchMe: equal-ratio resistance steps, with series reactance compensation at the ends.",
@@ -181,9 +234,11 @@ std::optional<rf::Document> matchWizard(QWidget* parent, const rf::Document& doc
                                              "and goal reactances use lumped series elements."};
         const auto topology = static_cast<rf::MatchType>(type->currentIndex());
         const bool stubs = topology == rf::MatchType::SingleStub || topology == rf::MatchType::DoubleStub;
-        const auto setRowVisible = [form](QWidget* field, bool visible) {
+        bool anySettings = false;
+        const auto setRowVisible = [settings, &anySettings](QWidget* field, bool visible) {
             field->setVisible(visible);
-            form->labelForField(field)->setVisible(visible);
+            settings->labelForField(field)->setVisible(visible);
+            anySettings = anySettings || visible;
         };
         setRowVisible(sections, topology == rf::MatchType::LowPass || topology == rf::MatchType::HighPass
                                     || topology == rf::MatchType::QuarterWave);
@@ -200,6 +255,7 @@ std::optional<rf::Document> matchWizard(QWidget* parent, const rf::Document& doc
         const bool doubleTapped = topology == rf::MatchType::DoubleTapped;
         setRowVisible(loadedQ, halves || tapped || doubleTapped);
         setRowVisible(tapInductance, doubleTapped);
+        settingsBox->setVisible(anySettings);
         note->setText(details.value(type->currentIndex())
                       + " Uses start/goal settings, not the selected row. Equal resistances are "
                         "preserved; no example load is substituted.");
@@ -208,11 +264,6 @@ std::optional<rf::Document> matchWizard(QWidget* parent, const rf::Document& doc
     QObject::connect(sections, &QSpinBox::valueChanged, sections, updateControls);
     QObject::connect(weighting, &QComboBox::currentIndexChanged, weighting, updateControls);
     updateControls();
-    auto* startR = field(form, "Starting resistance (Ω)", "matchStartR", document.startOhms.real(), 0);
-    auto* startX = field(form, "Starting reactance (Ω)", "matchStartX", document.startOhms.imag(), -1e12);
-    auto* goalR = field(form, "Goal resistance (Ω)", "matchGoalR", document.goalOhms.real());
-    auto* goalX = field(form, "Goal reactance (Ω)", "matchGoalX", document.goalOhms.imag(), -1e12);
-    auto* frequency = addFrequencyRow(form, "Design frequency", "matchFrequency", document.frequencyMHz);
     layout->addWidget(note);
     return runWizard(dialog, layout, document, [&] {
         rf::MatchSpecification s;
