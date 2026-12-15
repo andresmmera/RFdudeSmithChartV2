@@ -11,6 +11,7 @@
 #include <QDoubleSpinBox>
 #include <QFormLayout>
 #include <QGroupBox>
+#include <QHBoxLayout>
 #include <QLabel>
 #include <QKeyEvent>
 #include <QLineEdit>
@@ -498,13 +499,32 @@ std::optional<rf::Document> editSettings(QWidget* parent, const rf::Document& or
     dialog.setObjectName("networkSettings");
     dialog.setWindowTitle("Network setup");
     auto* layout = new QVBoxLayout(&dialog);
-    auto* form = new QFormLayout;
-    layout->addLayout(form);
+    // Settings are grouped into titled boxes laid out in two columns instead of one long form.
+    auto* columns = new QHBoxLayout;
+    auto* leftColumn = new QVBoxLayout;
+    auto* rightColumn = new QVBoxLayout;
+    columns->addLayout(leftColumn);
+    columns->addLayout(rightColumn);
+    layout->addLayout(columns);
+    const auto section = [&dialog](QVBoxLayout* column, const QString& name) {
+        auto* group = new QGroupBox(name, &dialog);
+        auto* groupForm = new QFormLayout(group);
+        column->addWidget(group);
+        return groupForm;
+    };
+    auto* form = section(leftColumn, "Network");
     auto* title = new QLineEdit(QString::fromStdString(original.title));
     title->setObjectName("networkTitle");
     form->addRow("Title", title);
     auto* frequency = addFrequencyRow(form, "Frequency", "frequency", original.frequencyMHz);
     auto* z0 = field(form, "Chart reference Z0 (ohm)", original.referenceOhms, "z0");
+    auto* referenceOverlay = new QCheckBox("Show imported reference Touchstone overlay");
+    referenceOverlay->setObjectName("referenceOverlayVisible");
+    referenceOverlay->setChecked(original.referenceOverlay.has_value()
+                                 && original.referenceOverlayVisible);
+    referenceOverlay->setEnabled(original.referenceOverlay.has_value());
+    form->addRow(referenceOverlay);
+    form = section(leftColumn, "Load and goal impedance");
     auto* startR = field(form, "Starting resistance (ohm)", original.startOhms.real(), "startR", 0);
     auto* startX = field(form, "Starting reactance (ohm)", original.startOhms.imag(), "startX", -1e12);
     auto* measuredLoad = new QCheckBox("Use imported one-port load");
@@ -520,11 +540,14 @@ std::optional<rf::Document> editSettings(QWidget* parent, const rf::Document& or
     loadState();
     auto* goalR = field(form, "Goal resistance (ohm)", original.goalOhms.real(), "goalR");
     auto* goalX = field(form, "Goal reactance (ohm)", original.goalOhms.imag(), "goalX", -1e12);
+    form = section(leftColumn, "Tuning and frequency presets");
     auto* step = field(form, "Tuning step (%)", original.tunePercent, "step", 0.000001, 99.999);
     std::array<QDoubleSpinBox*, 3> presets{};
     for (int i = 0; i < 3; ++i)
         presets[static_cast<std::size_t>(i)] = addFrequencyRow(form, QString("F%1 preset").arg(i + 1),
                                                QString("preset%1").arg(i + 1), original.frequencyPresets[static_cast<std::size_t>(i)]);
+    leftColumn->addStretch();
+    form = section(rightColumn, "Stability");
     auto* stabilityGmax = new QCheckBox("Show Gmax / MSG frequency trace");
     stabilityGmax->setObjectName("stabilityGmax");
     stabilityGmax->setChecked(original.stabilityGmax);
@@ -537,6 +560,19 @@ std::optional<rf::Document> editSettings(QWidget* parent, const rf::Document& or
     stabilityB1->setObjectName("stabilityB1");
     stabilityB1->setChecked(original.stabilityB1);
     form->addRow(stabilityB1);
+    auto* stabilitySourceCircle = new QCheckBox("Show source stability circle");
+    stabilitySourceCircle->setObjectName("stabilitySourceCircle");
+    stabilitySourceCircle->setChecked(original.stabilitySourceCircle);
+    form->addRow(stabilitySourceCircle);
+    auto* stabilityLoadCircle = new QCheckBox("Show load stability circle");
+    stabilityLoadCircle->setObjectName("stabilityLoadCircle");
+    stabilityLoadCircle->setChecked(original.stabilityLoadCircle);
+    form->addRow(stabilityLoadCircle);
+    auto* stabilityUnstableShade = new QCheckBox("Shade unstable circle regions");
+    stabilityUnstableShade->setObjectName("stabilityUnstableShade");
+    stabilityUnstableShade->setChecked(original.stabilityUnstableShade);
+    form->addRow(stabilityUnstableShade);
+    form = section(rightColumn, "Trajectories");
     auto* s11Trajectory = new QCheckBox("Show S11 trajectory over frequency");
     s11Trajectory->setObjectName("s11Trajectory");
     s11Trajectory->setChecked(original.s11Trajectory);
@@ -570,24 +606,6 @@ std::optional<rf::Document> editSettings(QWidget* parent, const rf::Document& or
     trajectoryLog->setObjectName("trajectoryLogarithmic");
     trajectoryLog->setChecked(original.trajectoryLogarithmic);
     form->addRow(trajectoryLog);
-    auto* stabilitySourceCircle = new QCheckBox("Show source stability circle");
-    stabilitySourceCircle->setObjectName("stabilitySourceCircle");
-    stabilitySourceCircle->setChecked(original.stabilitySourceCircle);
-    form->addRow(stabilitySourceCircle);
-    auto* stabilityLoadCircle = new QCheckBox("Show load stability circle");
-    stabilityLoadCircle->setObjectName("stabilityLoadCircle");
-    stabilityLoadCircle->setChecked(original.stabilityLoadCircle);
-    form->addRow(stabilityLoadCircle);
-    auto* stabilityUnstableShade = new QCheckBox("Shade unstable circle regions");
-    stabilityUnstableShade->setObjectName("stabilityUnstableShade");
-    stabilityUnstableShade->setChecked(original.stabilityUnstableShade);
-    form->addRow(stabilityUnstableShade);
-    auto* referenceOverlay = new QCheckBox("Show imported reference Touchstone overlay");
-    referenceOverlay->setObjectName("referenceOverlayVisible");
-    referenceOverlay->setChecked(original.referenceOverlay.has_value()
-                                 && original.referenceOverlayVisible);
-    referenceOverlay->setEnabled(original.referenceOverlay.has_value());
-    form->addRow(referenceOverlay);
     const auto trajectoryState = [=] {
         const bool enabled = s11Trajectory->isChecked() || s22Trajectory->isChecked();
         const bool detailedSweep = enabled && !simpleTrajectories->isChecked();
@@ -601,6 +619,7 @@ std::optional<rf::Document> editSettings(QWidget* parent, const rf::Document& or
     QObject::connect(s22Trajectory, &QCheckBox::toggled, &dialog, trajectoryState);
     QObject::connect(simpleTrajectories, &QCheckBox::toggled, &dialog, trajectoryState);
     trajectoryState();
+    rightColumn->addStretch();
     auto* box = buttons(dialog, layout);
     auto result = original;
     QObject::connect(box, &QDialogButtonBox::accepted, &dialog, [&] {
