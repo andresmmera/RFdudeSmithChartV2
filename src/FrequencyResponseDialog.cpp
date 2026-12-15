@@ -236,7 +236,7 @@ FrequencyResponseDialog::FrequencyResponseDialog(const rf::Document& document, Q
     add(0, 0, tr("Start"), frequencyEditor(start_));
     add(0, 2, tr("Stop"), frequencyEditor(stop_));
     add(1, 0, tr("Points"), points_);
-    add(1, 2, tr("Port Z (ohm)"), ports_);
+    add(1, 2, tr("Port Z (Ω)"), ports_);
     add(2, 0, tr("Scale"), scale_);
     add(2, 2, tr("Response"), mode_);
     controls->addWidget(helpButton, 2, 4);
@@ -688,9 +688,9 @@ void FrequencyResponseDialog::calculate()
         plot_->setResponse(plotSweep, std::move(samples), terminated_);
         updateMemoryTraces();
         syncDivisionControl();  // auto scale may have changed the ceiling, hence the step
-        status_->setText(tr("%1 points; both ports %2 ohm. Component network only.")
+        status_->setText(tr("%1 points; both ports %2 Ω. Component network only.")
             .arg(sweep_.points).arg(sweep_.portOhms, 0, 'g', 7));
-        if (terminated_) status_->setText(tr("%1 points; input reference %2 ohm. Starting load included; no S21/S22.")
+        if (terminated_) status_->setText(tr("%1 points; input reference %2 Ω. Starting load included; no S21/S22.")
                                           .arg(sweep_.points).arg(sweep_.portOhms, 0, 'g', 7));
         if (singlePoint_) status_->setText(tr("Single measured frequency: %1 MHz. One point shown; no sweep or extrapolation.")
                                           .arg(range.first, 0, 'g', 9));
@@ -1020,7 +1020,7 @@ QImage FrequencyResponseDialog::responseImage()
               .arg(document_.magnitudeAutoScale ? tr("auto ceiling")
                                                 : QString::number(document_.magnitudeCeilingDb, 'g', 7))
               .arg(document_.magnitudeAutoScale ? -100.0 : document_.magnitudeFloorDb, 0, 'g', 7);
-    QString header = tr("%1\nFrequency response: %2 - %3 MHz, %4, %5 points; both ports %6 ohm\n"
+    QString header = tr("%1\nFrequency response: %2 - %3 MHz, %4, %5 points; both ports %6 Ω\n"
         "Port 1: input; port 2: load end. External source/start/goal terminations excluded.\n"
         "Microstrip dielectric loss and measured blocks included; complex linear interpolation, no extrapolation.\n"
         "Amplitude %7.")
@@ -1030,7 +1030,7 @@ QImage FrequencyResponseDialog::responseImage()
         .arg(singlePoint_ ? 1 : sweep_.points).arg(sweep_.portOhms, 0, 'g', 8)
         .arg(amplitude);
     if (terminated_)
-        header = tr("%1\nTerminated input S11: %2 - %3 MHz, %4, %5 points; input %6 ohm\n"
+        header = tr("%1\nTerminated input S11: %2 - %3 MHz, %4, %5 points; input %6 Ω\n"
             "Starting/measured load included; S21/S22 not defined. Complex linear interpolation; no extrapolation.\n"
             "Microstrip dielectric loss and measured blocks included.\n"
             "Amplitude %7.")

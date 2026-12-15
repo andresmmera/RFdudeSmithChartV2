@@ -45,13 +45,13 @@ QString compactDescription(const rf::Component& c)
         const auto length = c.kind != rf::Kind::Line && c.lengthMode == rf::LengthMode::Physical
             ? QString("%1 mm").arg(n(c.physicalLengthMm))
             : QString("%1 deg").arg(n(p.lengthDegrees));
-        return QString("%1 ohm, %2\n@ %3 MHz")
+        return QString("%1 Ω, %2\n@ %3 MHz")
             .arg(n(p.impedanceOhms), length, n(c.referenceMHz));
     }
     if (c.kind == rf::Kind::Transformer)
         return QString("%1 : 1\nsource : load").arg(n(c.turnsRatio));
     if (c.kind == rf::Kind::SeriesRlc || c.kind == rf::Kind::ParallelRlc)
-        return QString("%1 ohm\n%2 nH, %3 pF")
+        return QString("%1 Ω\n%2 nH, %3 pF")
             .arg(n(c.resistance), n(c.inductanceNh), n(c.capacitancePf));
     return componentDescription(c, 2);
 }
@@ -313,7 +313,7 @@ void SchematicWidget::paintCircuit(QPainter& target, const QRectF& rect, bool re
     painter->drawLine(QPointF(18, 112), {18, 124});
     ground(*painter, {18, 124});
     painter->drawText(QRectF(4, 148, sourceWidth - 8, 48), Qt::AlignHCenter | Qt::AlignTop | Qt::TextWordWrap,
-                      tr("Rs = %1 ohm\n(chart Z0)").arg(document_.referenceOhms, 0, 'g', 4));
+                      tr("Rs = %1 Ω\n(chart Z0)").arg(document_.referenceOhms, 0, 'g', 4));
 
     for (int i = 0; i < static_cast<int>(document_.components.size()); ++i) {
         const auto bounds = componentRect(i);
@@ -414,7 +414,7 @@ void SchematicWidget::mouseMoveEvent(QMouseEvent* event) {
         tip = tr("#%1 %2\n%3").arg(index + 1)
                   .arg(QString::fromStdString(rf::connectionName(c.connection)), componentDescription(c));
     } else if (terminal == Terminal::Source) {
-        tip = tr("Source: Rs = %1 ohm (chart Z0)\nClick to edit the goal impedance")
+        tip = tr("Source: Rs = %1 Ω (chart Z0)\nClick to edit the goal impedance")
         .arg(document_.referenceOhms, 0, 'g', 4);
     } else if (terminal == Terminal::Load && !document_.measuredLoad) {
         tip = tr("Load: %1\nClick to edit the starting impedance")
