@@ -1,4 +1,5 @@
 #include "FrequencyResponseDialog.h"
+#include "Editors.h"
 
 #include "FrequencySpinBox.h"
 #include "MarkersLimitsDialog.h"
@@ -36,11 +37,11 @@
 #include <stdexcept>
 
 namespace {
-QDoubleSpinBox* field(const QString& name, double value, QWidget* parent)
+QDoubleSpinBox* field(const QString& name, double value, int decimals, QWidget* parent)
 {
     auto* spin = new QDoubleSpinBox(parent);
     spin->setObjectName(name);
-    spin->setDecimals(1);
+    spin->setDecimals(decimals);
     spin->setRange(1e-9, 1e12);
     spin->setValue(value);
     spin->setKeyboardTracking(false);
@@ -136,7 +137,7 @@ FrequencyResponseDialog::FrequencyResponseDialog(const rf::Document& document, Q
         : true; // S11 view is the default for projects without saved response settings.
     start_ = frequencyField("sweepStart", sweep_.startMHz);
     stop_ = frequencyField("sweepStop", sweep_.stopMHz);
-    ports_ = field("sweepPorts", sweep_.portOhms, this);
+    ports_ = field("sweepPorts", sweep_.portOhms, document.decimalPlaces, this);
     ports_->setToolTip(tr("Equal real reference impedance at both ports; independent of chart Z0 after opening."));
     points_ = new QSpinBox;
     points_->setObjectName("sweepPoints");
@@ -409,7 +410,7 @@ FrequencyResponseDialog::FrequencyResponseDialog(const rf::Document& document, Q
 void FrequencyResponseDialog::applySweep()
 {
     sweep_ = {start_->value(), stop_->value(), points_->value(),
-              scale_->currentIndex() == 1, ports_->value()};
+              scale_->currentIndex() == 1, fieldValue(ports_, sweep_.portOhms)};
     const int mode = mode_->currentIndex();
     terminated_ = mode == 2;
     if (mode == 0) {
@@ -561,6 +562,11 @@ void FrequencyResponseDialog::setNetwork(const rf::Document& document)
         || document_.frequencyResponseTerminated != document.frequencyResponseTerminated;
     document_ = document;
     updatingControls_ = true;
+    {
+        const QSignalBlocker portsBlock(ports_);
+        ports_->setDecimals(document_.decimalPlaces);
+        ports_->setValue(sweep_.portOhms);
+    }
     if (document_.frequencyResponseConfigured) {
         const QSignalBlocker startBlock(start_);
         const QSignalBlocker stopBlock(stop_);

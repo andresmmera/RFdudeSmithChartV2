@@ -230,6 +230,8 @@ void validate(const Document& d)
     if (!finite(d.startOhms) || d.startOhms.real() < 0 || std::abs(d.startOhms) > 1e12
         || !finite(d.goalOhms) || d.goalOhms.real() <= 0 || std::abs(d.goalOhms) > 1e12)
         throw std::invalid_argument("Start must have nonnegative resistance; goal must have positive resistance. Impedances must be finite and at most 1e12 Ω.");
+    if (d.decimalPlaces < 1 || d.decimalPlaces > 6)
+        throw std::invalid_argument("Decimal places must be between 1 and 6.");
     if (!std::isfinite(d.tunePercent) || d.tunePercent <= 0 || d.tunePercent >= 100)
         throw std::invalid_argument("Tuning step must be greater than 0 and less than 100 percent.");
     for (const double preset : d.frequencyPresets)

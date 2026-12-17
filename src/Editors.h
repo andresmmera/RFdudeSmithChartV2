@@ -5,6 +5,7 @@
 #include <QString>
 #include <optional>
 
+class QDoubleSpinBox;
 class QWidget;
 
  /// @brief Shows the modal component editor.
@@ -16,7 +17,13 @@ class QWidget;
  /// @param parent    Parent widget for the dialog.
  /// @param component Component to edit; measured blocks are shown read-only.
  /// @return The edited component, or std::nullopt if the dialog was cancelled.
-std::optional<rf::Component> editComponent(QWidget* parent, const rf::Component& component);
+/// @param decimals  Decimal places accepted by the value fields.
+std::optional<rf::Component> editComponent(QWidget* parent, const rf::Component& component,
+                                           int decimals);
+
+/// @brief Value of @p spin, or @p original unchanged if the field still shows it (rounded).
+/// Prevents OK from silently rounding values that have more decimals than the field shows.
+double fieldValue(const QDoubleSpinBox* spin, double original);
 std::optional<rf::Document> editSettings(QWidget* parent, const rf::Document& document,
                                        const QString& focusField = {});
 

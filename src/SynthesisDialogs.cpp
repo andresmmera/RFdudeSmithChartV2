@@ -22,11 +22,11 @@
 
 namespace {
 QDoubleSpinBox* field(QFormLayout* form, const QString& label, const QString& name,
-                      double value, double minimum = 1e-9, double maximum = 1e12)
+                      double value, int decimals, double minimum = 1e-9, double maximum = 1e12)
 {
     auto* spin = new QDoubleSpinBox;
     spin->setObjectName(name);
-    spin->setDecimals(1);
+    spin->setDecimals(decimals);
     spin->setRange(minimum, maximum);
     spin->setValue(value);
     spin->setKeyboardTracking(false);
@@ -43,13 +43,13 @@ struct ImpedanceBox {
 
 ImpedanceBox impedanceBox(const QString& title, const QString& resistanceName,
                           const QString& reactanceName, double resistance, double reactance,
-                          double minimumResistance)
+                          double minimumResistance, int decimals)
 {
-    const auto spin = [](const QString& name, const QString& tip, double value, double minimum) {
+    const auto spin = [decimals](const QString& name, const QString& tip, double value, double minimum) {
         auto* result = new QDoubleSpinBox;
         result->setObjectName(name);
         result->setToolTip(tip);
-        result->setDecimals(1);
+        result->setDecimals(decimals);
         result->setRange(minimum, 1e12);
         result->setValue(value);
         result->setKeyboardTracking(false);
@@ -172,9 +172,11 @@ std::optional<rf::Document> matchWizard(QWidget* parent, const rf::Document& doc
     auto* terminations = new QHBoxLayout;
     layout->addLayout(terminations);
     const auto start = impedanceBox("Starting impedance", "matchStartR", "matchStartX",
-                                    document.startOhms.real(), document.startOhms.imag(), 0);
+                                    document.startOhms.real(), document.startOhms.imag(), 0,
+                                    document.decimalPlaces);
     const auto goal = impedanceBox("Goal impedance", "matchGoalR", "matchGoalX",
-                                   document.goalOhms.real(), document.goalOhms.imag(), 1e-9);
+                                   document.goalOhms.real(), document.goalOhms.imag(), 1e-9,
+                                   document.decimalPlaces);
     terminations->addWidget(start.box);
     terminations->addWidget(goal.box);
     auto* startR = start.resistance;
@@ -195,16 +197,15 @@ std::optional<rf::Document> matchWizard(QWidget* parent, const rf::Document& doc
                               {"Lumped L/C", "Lambda/8 line"});
     auto* weighting = choices(settings, "Section weighting", "matchWeighting",
                               {"Equal ratio", "Binomial (maximally flat)", "Chebyshev (equiripple)"});
-    auto* ripple = field(settings, "Max reflection coefficient", "matchRipple", 0.05, 0.001, 1);
-    ripple->setDecimals(3);
+    auto* ripple = field(settings, "Max reflection coefficient", "matchRipple", 0.05,
+                         std::max(document.decimalPlaces, 3), 0.001, 1);
     auto* halfBands = choices(settings, "Network type (goal side first)", "matchHalves",
                               {"LP-LP", "LP-HP", "HP-LP", "HP-HP"});
     auto* tap = choices(settings, "Tapped element", "matchTap",
                         {"Capacitor (tapped-C)", "Inductor (tapped-L)"});
-    auto* loadedQ = field(settings, "Loaded Q", "matchQ", 5, 0.1, 100);
-    loadedQ->setDecimals(2);
-    auto* tapInductance = field(settings, "Tap inductor (nH)", "matchTapInductance", 10, 0, 1e6);
-    tapInductance->setDecimals(2);
+    auto* loadedQ = field(settings, "Loaded Q", "matchQ", 5, document.decimalPlaces, 0.1, 100);
+    auto* tapInductance = field(settings, "Tap inductor (nH)", "matchTapInductance", 10,
+                                document.decimalPlaces, 0, 1e6);
     auto* note = new QLabel;
     note->setWordWrap(true);
     const auto updateControls = [settings, settingsBox, type, sections, stub, reactance, weighting, ripple, halfBands, tap, loadedQ, tapInductance, note] {
@@ -277,8 +278,10 @@ std::optional<rf::Document> matchWizard(QWidget* parent, const rf::Document& doc
         s.maxReflection = ripple->value();
         s.tapInductanceNh = tapInductance->value();
         s.q = loadedQ->value();
-        s.startOhms = {startR->value(), startX->value()};
-        s.goalOhms = {goalR->value(), goalX->value()};
+        s.startOhms = {fieldValue(startR, document.startOhms.real()),
+                       fieldValue(startX, document.startOhms.imag())};
+        s.goalOhms = {fieldValue(goalR, document.goalOhms.real()),
+                      fieldValue(goalX, document.goalOhms.imag())};
         s.frequencyMHz = frequency->value();
         s.referenceOhms = document.referenceOhms;
         return rf::synthesizeMatch(s);
@@ -297,14 +300,15 @@ std::optional<rf::Document> filterWizard(QWidget* parent, const rf::Document& do
     auto* orientation = choices(form, "First element (from starting impedance)", "filterFirst",
                                 {"Shunt", "Series"});
     auto* cutoff = addFrequencyRow(form, "Ripple cutoff", "filterCutoff", document.frequencyMHz);
-    auto* ripple = field(form, "Passband ripple / loss at cutoff (dB)", "filterRipple", 0.1, 1e-4, 10);
+    auto* ripple = field(form, "Passband ripple / loss at cutoff (dB)", "filterRipple", 0.1,
+                         std::max(document.decimalPlaces, 4), 1e-4, 10);
     auto* order = new QSpinBox;
     order->setObjectName("filterOrder");
     order->setRange(3, 15);
     order->setValue(3);
     form->addRow("Order (3-15; even rounds up to odd)", order);
     auto* impedance = field(form, "Termination / chart impedance (Ω)", "filterImpedance",
-                            document.referenceOhms);
+                            document.referenceOhms, document.decimalPlaces);
     auto* note = new QLabel("Legacy simple filter synthesis: odd-order Chebyshev LC ladder, "
                             "equal real start/goal terminations. The preview shows the effective "
                             "odd order. Analysis frequency is set to the ripple cutoff.");
@@ -315,7 +319,7 @@ std::optional<rf::Document> filterWizard(QWidget* parent, const rf::Document& do
         s.type = static_cast<rf::FilterType>(type->currentIndex());
         s.order = order->value();
         s.cutoffMHz = cutoff->value();
-        s.impedanceOhms = impedance->value();
+        s.impedanceOhms = fieldValue(impedance, document.referenceOhms);
         s.rippleDb = ripple->value();
         s.shuntFirst = orientation->currentIndex() == 0;
         return rf::synthesizeFilter(s);

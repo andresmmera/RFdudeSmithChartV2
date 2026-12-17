@@ -106,8 +106,8 @@ protected:
 };
 
 QDoubleSpinBox* field(QFormLayout* form, const QString& label, double value,
-                      const QString& name, double minimum = 1e-9, double maximum = 1e12,
-                      int decimals = 1)
+                      const QString& name, int decimals, double minimum = 1e-9,
+                      double maximum = 1e12)
 {
     auto* result = new QDoubleSpinBox;
     result->setObjectName(name);
@@ -127,6 +127,12 @@ QDialogButtonBox* buttons(QDialog& dialog, QVBoxLayout* layout)
     QObject::connect(result, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     return result;
 }
+}
+
+double fieldValue(const QDoubleSpinBox* spin, double original)
+{
+    const double shown = QString::number(original, 'f', spin->decimals()).toDouble();
+    return spin->value() == shown ? original : spin->value();
 }
 
 QString measuredDescription(const rf::TouchstoneData& data)
@@ -200,7 +206,8 @@ QString componentDescription(const rf::Component& c, int decimals)
     return text;
 }
 
-std::optional<rf::Component> editComponent(QWidget* parent, const rf::Component& original)
+std::optional<rf::Component> editComponent(QWidget* parent, const rf::Component& original,
+                                           int decimals)
 {
     if (original.kind == rf::Kind::Measured) {
         QMessageBox::information(parent, "Measured two-port",
@@ -232,32 +239,33 @@ std::optional<rf::Component> editComponent(QWidget* parent, const rf::Component&
     auto* connection = new QComboBox;
     connection->setObjectName("componentConnection");
     form->addRow("Connection", connection);
-    auto* resistance = field(form, "Resistance (Ω)", original.resistance, "resistance");
-    auto* inductance = field(form, "Inductance (nH)", original.inductanceNh, "inductance");
-    auto* capacitance = field(form, "Capacitance (pF)", original.capacitancePf, "capacitance");
-    auto* lineOhms = field(form, "Line impedance (Ω)", original.lineOhms, "lineOhms");
-    auto* length = field(form, "Electrical length (deg)", original.lengthDegrees, "length", 0, 36000);
+    auto* resistance = field(form, "Resistance (Ω)", original.resistance, "resistance", decimals);
+    auto* inductance = field(form, "Inductance (nH)", original.inductanceNh, "inductance", decimals);
+    auto* capacitance = field(form, "Capacitance (pF)", original.capacitancePf, "capacitance", decimals);
+    auto* lineOhms = field(form, "Line impedance (Ω)", original.lineOhms, "lineOhms", decimals);
+    auto* length = field(form, "Electrical length (deg)", original.lengthDegrees, "length", decimals, 0, 36000);
     auto* reference = addFrequencyRow(form, "Length reference", "lineFrequency", original.referenceMHz);
     auto* ratio = field(form, "Turns ratio (source : load = N : 1)", original.turnsRatio,
-                        "turnsRatio", 1e-6, 1e6);
+                        "turnsRatio", decimals, 1e-6, 1e6);
     auto* lengthMode = new QComboBox;
     lengthMode->setObjectName("lengthMode");
     lengthMode->addItems({"Electrical length", "Physical length (mm)"});
     lengthMode->setCurrentIndex(static_cast<int>(original.lengthMode));
     form->addRow("Length input", lengthMode);
-    auto* physical = field(form, "Physical length (mm)", original.physicalLengthMm, "physicalLength", 0, 1e9);
+    auto* physical = field(form, "Physical length (mm)", original.physicalLengthMm, "physicalLength", decimals, 0, 1e9);
     auto* velocityMode = new QComboBox;
     velocityMode->setObjectName("velocityMode");
     velocityMode->addItems({"Velocity factor", "Dielectric constant"});
     velocityMode->setCurrentIndex(static_cast<int>(original.velocityMode));
     form->addRow("Coax propagation", velocityMode);
-    auto* velocity = field(form, "Velocity factor (v/c)", original.velocityFactor, "velocityFactor", 1e-9, 1);
-    auto* dielectric = field(form, "Coax dielectric constant", original.dielectricConstant, "dielectricConstant", 1, 128);
-    auto* height = field(form, "Substrate height (mm)", original.substrateHeightMm, "substrateHeight", 1e-6, 1e6);
-    auto* width = field(form, "Strip width (mm)", original.stripWidthMm, "stripWidth", 1e-6, 1e8, 2);
-    auto* dk = field(form, "Substrate Dk", original.substrateDk, "substrateDk", 1, 128, 1);
-    auto* df = field(form, "Loss tangent / DF", original.lossTangent, "lossTangent", 0, 0.1, 2);
-    auto* target = field(form, "Target impedance (Ω)", original.lineOhms, "targetImpedance");
+    auto* velocity = field(form, "Velocity factor (v/c)", original.velocityFactor, "velocityFactor", decimals, 1e-9, 1);
+    auto* dielectric = field(form, "Coax dielectric constant", original.dielectricConstant, "dielectricConstant", decimals, 1, 128);
+    auto* height = field(form, "Substrate height (mm)", original.substrateHeightMm, "substrateHeight", decimals, 1e-6, 1e6);
+    auto* width = field(form, "Strip width (mm)", original.stripWidthMm, "stripWidth", decimals, 1e-6, 1e8);
+    auto* dk = field(form, "Substrate Dk", original.substrateDk, "substrateDk", decimals, 1, 128);
+    auto* df = field(form, "Loss tangent / DF", original.lossTangent, "lossTangent",
+                     std::max(decimals, 4), 0, 0.1);  // typical DF is 0.001-0.02
+    auto* target = field(form, "Target impedance (Ω)", original.lineOhms, "targetImpedance", decimals);
     auto* solve = new QPushButton("Calculate width from target impedance");
     solve->setObjectName("calculateWidth");
     solve->setAutoDefault(false);
@@ -412,22 +420,22 @@ std::optional<rf::Component> editComponent(QWidget* parent, const rf::Component&
         if (tuning->currentIndex() >= 0 && (rf::isTransmissionLine(value.kind)
             || value.kind == rf::Kind::SeriesRlc || value.kind == rf::Kind::ParallelRlc))
             value.tune = static_cast<rf::Tune>(tuning->currentData().toInt());
-        value.resistance = resistance->value();
-        value.inductanceNh = inductance->value();
-        value.capacitancePf = capacitance->value();
-        value.lineOhms = lineOhms->value();
-        value.lengthDegrees = length->value();
+        value.resistance = fieldValue(resistance, original.resistance);
+        value.inductanceNh = fieldValue(inductance, original.inductanceNh);
+        value.capacitancePf = fieldValue(capacitance, original.capacitancePf);
+        value.lineOhms = fieldValue(lineOhms, original.lineOhms);
+        value.lengthDegrees = fieldValue(length, original.lengthDegrees);
         value.referenceMHz = reference->value();
-        value.turnsRatio = ratio->value();
+        value.turnsRatio = fieldValue(ratio, original.turnsRatio);
         value.lengthMode = static_cast<rf::LengthMode>(lengthMode->currentIndex());
         value.velocityMode = static_cast<rf::VelocityMode>(velocityMode->currentIndex());
-        value.physicalLengthMm = physical->value();
-        value.velocityFactor = velocity->value();
-        value.dielectricConstant = dielectric->value();
-        value.substrateHeightMm = height->value();
-        value.stripWidthMm = width->value();
-        value.substrateDk = dk->value();
-        value.lossTangent = df->value();
+        value.physicalLengthMm = fieldValue(physical, original.physicalLengthMm);
+        value.velocityFactor = fieldValue(velocity, original.velocityFactor);
+        value.dielectricConstant = fieldValue(dielectric, original.dielectricConstant);
+        value.substrateHeightMm = fieldValue(height, original.substrateHeightMm);
+        value.stripWidthMm = fieldValue(width, original.stripWidthMm);
+        value.substrateDk = fieldValue(dk, original.substrateDk);
+        value.lossTangent = fieldValue(df, original.lossTangent);
         return value;
     };
     const auto showPreview = [&] {
@@ -512,12 +520,13 @@ std::optional<rf::Document> editSettings(QWidget* parent, const rf::Document& or
         column->addWidget(group);
         return groupForm;
     };
+    const int decimals = original.decimalPlaces;
     auto* form = section(leftColumn, "Network");
     auto* title = new QLineEdit(QString::fromStdString(original.title));
     title->setObjectName("networkTitle");
     form->addRow("Title", title);
     auto* frequency = addFrequencyRow(form, "Frequency", "frequency", original.frequencyMHz);
-    auto* z0 = field(form, "Chart reference Z0 (Ω)", original.referenceOhms, "z0");
+    auto* z0 = field(form, "Chart reference Z0 (Ω)", original.referenceOhms, "z0", decimals);
     auto* referenceOverlay = new QCheckBox("Show imported reference Touchstone overlay");
     referenceOverlay->setObjectName("referenceOverlayVisible");
     referenceOverlay->setChecked(original.referenceOverlay.has_value()
@@ -525,8 +534,8 @@ std::optional<rf::Document> editSettings(QWidget* parent, const rf::Document& or
     referenceOverlay->setEnabled(original.referenceOverlay.has_value());
     form->addRow(referenceOverlay);
     form = section(leftColumn, "Load and goal impedance");
-    auto* startR = field(form, "Starting resistance (Ω)", original.startOhms.real(), "startR", 0);
-    auto* startX = field(form, "Starting reactance (Ω)", original.startOhms.imag(), "startX", -1e12);
+    auto* startR = field(form, "Starting resistance (Ω)", original.startOhms.real(), "startR", decimals, 0);
+    auto* startX = field(form, "Starting reactance (Ω)", original.startOhms.imag(), "startX", decimals, -1e12);
     auto* measuredLoad = new QCheckBox("Use imported one-port load");
     measuredLoad->setObjectName("useMeasuredLoad");
     measuredLoad->setChecked(original.measuredLoad.has_value());
@@ -538,10 +547,10 @@ std::optional<rf::Document> editSettings(QWidget* parent, const rf::Document& or
     };
     QObject::connect(measuredLoad, &QCheckBox::toggled, &dialog, loadState);
     loadState();
-    auto* goalR = field(form, "Goal resistance (Ω)", original.goalOhms.real(), "goalR");
-    auto* goalX = field(form, "Goal reactance (Ω)", original.goalOhms.imag(), "goalX", -1e12);
+    auto* goalR = field(form, "Goal resistance (Ω)", original.goalOhms.real(), "goalR", decimals);
+    auto* goalX = field(form, "Goal reactance (Ω)", original.goalOhms.imag(), "goalX", decimals, -1e12);
     form = section(leftColumn, "Tuning and frequency presets");
-    auto* step = field(form, "Tuning step (%)", original.tunePercent, "step", 0.000001, 99.999);
+    auto* step = field(form, "Tuning step (%)", original.tunePercent, "step", decimals, 0.000001, 99.999);
     std::array<QDoubleSpinBox*, 3> presets{};
     for (int i = 0; i < 3; ++i)
         presets[static_cast<std::size_t>(i)] = addFrequencyRow(form, QString("F%1 preset").arg(i + 1),
@@ -588,7 +597,7 @@ std::optional<rf::Document> editSettings(QWidget* parent, const rf::Document& or
     auto* simpleTrajectorySpan = new QDoubleSpinBox;
     simpleTrajectorySpan->setObjectName("simpleTrajectorySpan");
     simpleTrajectorySpan->setRange(0.1, 100);
-    simpleTrajectorySpan->setDecimals(1);
+    simpleTrajectorySpan->setDecimals(decimals);
     simpleTrajectorySpan->setSuffix(" %");
     simpleTrajectorySpan->setValue(original.simpleTrajectorySpanPercent);
     simpleTrajectorySpan->setKeyboardTracking(false);
@@ -619,18 +628,28 @@ std::optional<rf::Document> editSettings(QWidget* parent, const rf::Document& or
     QObject::connect(s22Trajectory, &QCheckBox::toggled, &dialog, trajectoryState);
     QObject::connect(simpleTrajectories, &QCheckBox::toggled, &dialog, trajectoryState);
     trajectoryState();
+    form = section(rightColumn, "Settings");
+    auto* decimalPlaces = new QSpinBox;
+    decimalPlaces->setObjectName("decimalPlaces");
+    decimalPlaces->setRange(1, 6);
+    decimalPlaces->setValue(original.decimalPlaces);
+    decimalPlaces->setToolTip("Decimal places for entering and displaying values.");
+    form->addRow("Decimal places", decimalPlaces);
     rightColumn->addStretch();
     auto* box = buttons(dialog, layout);
     auto result = original;
     QObject::connect(box, &QDialogButtonBox::accepted, &dialog, [&] {
         result.title = title->text().toStdString();
         result.frequencyMHz = rf::clampMeasuredFrequency(original, frequency->value());
-        result.referenceOhms = z0->value();
-        result.startOhms = {startR->value(), startX->value()};
+        result.referenceOhms = fieldValue(z0, original.referenceOhms);
+        result.startOhms = {fieldValue(startR, original.startOhms.real()),
+                            fieldValue(startX, original.startOhms.imag())};
         if (!measuredLoad->isChecked()) result.measuredLoad.reset();
         result.frequencyMHz = rf::clampMeasuredFrequency(result, result.frequencyMHz);
-        result.goalOhms = {goalR->value(), goalX->value()};
-        result.tunePercent = step->value();
+        result.goalOhms = {fieldValue(goalR, original.goalOhms.real()),
+                           fieldValue(goalX, original.goalOhms.imag())};
+        result.tunePercent = fieldValue(step, original.tunePercent);
+        result.decimalPlaces = decimalPlaces->value();
         for (std::size_t i = 0; i < 3; ++i) result.frequencyPresets[i] = presets[i]->value();
         result.stabilityGmax = stabilityGmax->isChecked();
         result.stabilityK = stabilityK->isChecked();
@@ -638,7 +657,8 @@ std::optional<rf::Document> editSettings(QWidget* parent, const rf::Document& or
         result.s11Trajectory = s11Trajectory->isChecked();
         result.s22Trajectory = s22Trajectory->isChecked();
         result.simpleTrajectories = simpleTrajectories->isChecked();
-        result.simpleTrajectorySpanPercent = simpleTrajectorySpan->value();
+        result.simpleTrajectorySpanPercent =
+            fieldValue(simpleTrajectorySpan, original.simpleTrajectorySpanPercent);
         result.trajectoryStartMHz = trajectoryStart->value();
         result.trajectoryStopMHz = trajectoryStop->value();
         result.trajectoryPoints = trajectoryPoints->value();
