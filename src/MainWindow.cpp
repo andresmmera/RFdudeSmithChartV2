@@ -618,8 +618,8 @@ void MainWindow::refresh()
         for (int row = 0; row < table_->rowCount(); ++row) {
             const auto& c = document_.components[static_cast<std::size_t>(row)];
             const QStringList values{QString::number(row + 1),
-                QString::fromStdString(rf::connectionName(c.connection)), componentDescription(c, 2),
-                impedanceText(evaluation_.nodes[static_cast<std::size_t>(row + 1)], document_.polar, 2)};
+                QString::fromStdString(rf::connectionName(c.connection)), componentDescription(c, document_.decimalPlaces),
+                impedanceText(evaluation_.nodes[static_cast<std::size_t>(row + 1)], document_.polar, document_.decimalPlaces)};
             for (int column = 0; column < 4; ++column) {
                 auto* item = table_->item(row, column);
                 // The component column is rounded for display; its tooltip keeps full precision.
@@ -946,7 +946,7 @@ bool MainWindow::importTouchstone(const QString& path)
 
 void MainWindow::addComponent(rf::Kind kind)
 {
-    const auto value = editComponent(this, rf::defaultComponent(kind, document_.frequencyMHz, document_.referenceOhms));
+    const auto value = editComponent(this, rf::defaultComponent(kind, document_.frequencyMHz, document_.referenceOhms), document_.decimalPlaces);
     if (value) {
         change([&](rf::Document& d) {
             d.components.insert(d.components.begin() + d.selected + 1, *value);
@@ -959,7 +959,7 @@ void MainWindow::addComponent(rf::Kind kind)
 void MainWindow::addComponent(rf::Kind kind, rf::Connection connection){
     auto component = rf::defaultComponent(kind, document_.frequencyMHz, document_.referenceOhms);
     component.connection = connection;  // the editor opens with this connection selected
-    const auto value = editComponent(this, component);
+    const auto value = editComponent(this, component, document_.decimalPlaces);
     if (value) {
         change([&](rf::Document& d) {
             d.components.insert(d.components.begin() + d.selected + 1, *value);
@@ -972,7 +972,7 @@ void MainWindow::addComponent(rf::Kind kind, rf::Connection connection){
 void MainWindow::editSelected()
 {
     if (document_.selected < 0) return;
-    const auto value = editComponent(this, document_.components[static_cast<std::size_t>(document_.selected)]);
+    const auto value = editComponent(this, document_.components[static_cast<std::size_t>(document_.selected)], document_.decimalPlaces);
     if (value) {
         change([&](rf::Document& d) { d.components[static_cast<std::size_t>(d.selected)] = *value; });
         chart_->setFocus(Qt::OtherFocusReason);
@@ -1077,7 +1077,7 @@ void MainWindow::insertComponentRight()
             kind = selectedKind;
     }
     const auto value = editComponent(
-        this, rf::defaultComponent(kind, document_.frequencyMHz, document_.referenceOhms));
+        this, rf::defaultComponent(kind, document_.frequencyMHz, document_.referenceOhms), document_.decimalPlaces);
     if (value) {
         const bool changed = change([&](rf::Document& d) {
             const int index = d.selected >= 0 ? d.selected : 0;

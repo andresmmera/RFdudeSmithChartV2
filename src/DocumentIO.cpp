@@ -275,6 +275,7 @@ QByteArray toJson(const rf::Document& d)
         {"display", QJsonObject{{"admittance", d.admittance}, {"polar", d.polar},
                                {"qCurves", d.qCurves}, {"markers", d.markers},
                                {"vswrCircle", d.vswrCircle},
+                               {"decimalPlaces", d.decimalPlaces},
                                {"showS11", d.showS11},
                                {"showS12", d.showS12},
                                {"showS21", d.showS21},
@@ -400,6 +401,7 @@ rf::Document fromJson(const QByteArray& data)
     d.qCurves = boolean(display, "qCurves");
     d.markers = boolean(display, "markers");
     d.vswrCircle = boolean(display, "vswrCircle");
+    if (display.contains("decimalPlaces")) d.decimalPlaces = integer(display, "decimalPlaces");
     d.showS11 = optionalBoolean(display, "showS11", true);
     d.showS12 = optionalBoolean(display, "showS12", false);
     d.showS21 = optionalBoolean(display, "showS21", true);

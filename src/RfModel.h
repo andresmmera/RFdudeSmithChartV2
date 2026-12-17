@@ -183,6 +183,7 @@ struct Document
     double trajectoryStopMHz = 2000;
     int trajectoryPoints = 401;
     bool trajectoryLogarithmic = false;
+    int decimalPlaces = 2;  ///< Decimal places for entering and displaying values (1-6).
     int selected = -1;
     std::vector<Component> components;
     std::optional<TouchstoneData> measuredLoad;

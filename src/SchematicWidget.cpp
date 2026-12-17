@@ -24,22 +24,22 @@ constexpr double cellWidth = 140;
 constexpr double circuitY = 60;
 constexpr double sceneHeight = 200;
 
-// Values in the drawing are shown with at most 2 decimal places (trailing zeros removed); the
+// Values in the drawing are shown with the document's decimal places (trailing zeros removed); the
 // tooltips keep the full precision.
-QString rounded(double value)
+QString rounded(double value, int decimals)
 {
     if (!std::isfinite(value)) return QString::number(value);
-    auto text = QString::number(value, 'f', 2);
+    auto text = QString::number(value, 'f', decimals);
     while (text.endsWith('0')) text.chop(1);
     if (text.endsWith('.')) text.chop(1);
     return text == "-0" ? QStringLiteral("0") : text;
 }
 
-QString compactDescription(const rf::Component& c)
+QString compactDescription(const rf::Component& c, int decimals)
 {
     if (c.kind == rf::Kind::Measured)
         return QString::fromStdString(c.measured.name);
-    const auto n = [](double value) { return rounded(value); };
+    const auto n = [decimals](double value) { return rounded(value, decimals); };
     if (rf::isTransmissionLine(c.kind)) {
         const auto p = rf::lineParameters(c);
         const auto length = c.kind != rf::Kind::Line && c.lengthMode == rf::LengthMode::Physical
@@ -53,7 +53,7 @@ QString compactDescription(const rf::Component& c)
     if (c.kind == rf::Kind::SeriesRlc || c.kind == rf::Kind::ParallelRlc)
         return QString("%1 Ω\n%2 nH, %3 pF")
             .arg(n(c.resistance), n(c.inductanceNh), n(c.capacitancePf));
-    return componentDescription(c, 2);
+    return componentDescription(c, decimals);
 }
 
 void ground(QPainter& painter, QPointF point)
@@ -329,8 +329,8 @@ void SchematicWidget::paintCircuit(QPainter& target, const QRectF& rect, bool re
                           tr("#%1 %2").arg(i + 1).arg(QString::fromStdString(rf::connectionName(c.connection))));
         component(*painter, c);
         const auto caption = c.kind == rf::Kind::Measured
-            ? painter->fontMetrics().elidedText(compactDescription(c), Qt::ElideMiddle, cellWidth - 8)
-            : compactDescription(c);
+            ? painter->fontMetrics().elidedText(compactDescription(c, document_.decimalPlaces), Qt::ElideMiddle, cellWidth - 8)
+            : compactDescription(c, document_.decimalPlaces);
         painter->drawText(QRectF(4, 148, cellWidth - 8, 48),
                           Qt::AlignHCenter | Qt::AlignTop | Qt::TextWordWrap, caption);
         painter->restore();
@@ -350,7 +350,7 @@ void SchematicWidget::paintCircuit(QPainter& target, const QRectF& rect, bool re
                       document_.measuredLoad
                           ? painter->fontMetrics().elidedText(QString::fromStdString(document_.measuredLoad->name),
                                                               Qt::ElideMiddle, loadWidth - 8)
-                          : impedanceText(rf::startingImpedance(document_), false, 2));
+                          : impedanceText(rf::startingImpedance(document_), false, document_.decimalPlaces));
     painter->restore();
 }
 
