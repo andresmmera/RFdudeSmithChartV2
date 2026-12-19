@@ -1312,4 +1312,37 @@ TopologyExploration exploreTopologies(const Document& document, const TopologyOp
     return exploration;
 }
 
+
+OptimizationMemoryNames optimizationMemoryNames(const Document& document)
+{
+    const auto used = [&](const std::string& name) {
+        return std::any_of(document.memories.begin(), document.memories.end(),
+                           [&](const MemorizedNetwork& m) { return m.name == name; });
+    };
+    int number = 1;
+    while (used("Opt " + std::to_string(number)) || used("Before Opt " + std::to_string(number)))
+        ++number;
+    return {"Before Opt " + std::to_string(number), "Opt " + std::to_string(number)};
+}
+
+OptimizationMemorized applyOptimization(Document& document, const Document* optimized, bool memorizeBefore)
+{
+    OptimizationMemorized stored;
+    const auto names = optimizationMemoryNames(document);
+    const auto keep = [&](const std::string& name) {
+        if (document.memories.size() >= maxMemorizedNetworks) return false;
+        auto memory = memorize(document);
+        memory.name = name;
+        document.memories.push_back(std::move(memory));
+        return true;
+    };
+    if (memorizeBefore && !document.components.empty()) stored.before = keep(names.before);
+    if (optimized) {
+        document.components = optimized->components;
+        document.selected = optimized->selected;
+        stored.optimized = keep(names.optimized);
+    }
+    return stored;
+}
+
 }

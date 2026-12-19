@@ -187,4 +187,31 @@ using ExplorationProgress = std::function<bool(double fraction, const std::strin
 TopologyExploration exploreTopologies(const Document& document, const TopologyOptions& options,
                                       const ExplorationProgress& progress = {});
 
+
+/// @brief Names under which the optimization memorizes networks.
+struct OptimizationMemoryNames
+{
+    std::string before;     ///< "Before Opt N": the network that was replaced.
+    std::string optimized;  ///< "Opt N": the optimized network.
+};
+
+/// @brief Lowest N for which neither "Opt N" nor "Before Opt N" is used by a memory of @p document.
+OptimizationMemoryNames optimizationMemoryNames(const Document& document);
+
+/// @brief Which of the requested networks applyOptimization() could memorize.
+struct OptimizationMemorized
+{
+    bool before = false;
+    bool optimized = false;
+};
+
+/// @brief Applies an optimization result to @p document and memorizes networks.
+/// @details In this order: if @p memorizeBefore is set and the network is not empty, the current
+/// network is memorized as "Before Opt N"; then, if @p optimized is given, its components and
+/// selection replace the network and the new network is memorized as "Opt N". A memory is skipped
+/// when the document already holds maxMemorizedNetworks of them; the result tells which were stored.
+/// @param optimized Network to apply (only components and selected are used), or nullptr to only
+/// memorize the old network.
+OptimizationMemorized applyOptimization(Document& document, const Document* optimized, bool memorizeBefore);
+
 }
