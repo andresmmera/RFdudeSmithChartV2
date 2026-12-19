@@ -342,9 +342,80 @@ QString networkText(const rf::Document& network)
     return text;
 }
 
+/// Memory controls shared by the result dialogs: a "Memorize old network" button (not for an empty
+/// network) and a note on what Apply memorizes. Pressing the button only records the request in
+/// @p memorizeOld; the caller memorizes after the dialog closed, however it was closed.
+void addMemoryControls(QVBoxLayout* layout, QDialogButtonBox* buttons, const rf::Document& document,
+                       bool& memorizeOld)
+{
+    const auto names = rf::optimizationMemoryNames(document);
+    auto* note = new QLabel;
+    note->setObjectName("memoryNote");
+    note->setWordWrap(true);
+    layout->addWidget(note);
+    const auto refresh = [note, names, &document, &memorizeOld] {
+        const int used = static_cast<int>(document.memories.size()) + (memorizeOld ? 1 : 0);
+        QString text = used < static_cast<int>(rf::maxMemorizedNetworks)
+            ? QString("Apply also memorizes the optimized network as \"%1\".")
+                  .arg(QString::fromStdString(names.optimized))
+            : QString("The memory is full (%1 networks): the optimized network will not be memorized.")
+                  .arg(rf::maxMemorizedNetworks);
+        if (memorizeOld)
+            text += QString(" The old network is memorized as \"%1\".")
+                        .arg(QString::fromStdString(names.before));
+        note->setText(text);
+    };
+    refresh();
+    if (document.components.empty()) return;  // nothing worth keeping
+    auto* button = buttons->addButton("Memorize old network", QDialogButtonBox::ActionRole);
+    button->setObjectName("memorizeOldButton");
+    button->setAutoDefault(false);
+    if (document.memories.size() >= rf::maxMemorizedNetworks) {
+        button->setEnabled(false);
+        button->setToolTip("The memory is full. Remove a memorized network first.");
+        return;
+    }
+    button->setToolTip(QString("Keeps the network as it is now, as \"%1\", whether or not the "
+                               "result is applied.").arg(QString::fromStdString(names.before)));
+    QObject::connect(button, &QPushButton::clicked, button, [button, names, refresh, &memorizeOld] {
+        memorizeOld = true;
+        button->setEnabled(false);
+        button->setText(QString("Old network memorized as \"%1\"").arg(QString::fromStdString(names.before)));
+        refresh();
+    });
+}
+
+/// Result dialog of an optimization of the current topology. True if the user applies the result.
+bool confirmResult(QWidget* parent, const QString& text, const QString& details,
+                   const rf::Document& document, bool& memorizeOld)
+{
+    QDialog dialog(parent);
+    dialog.setObjectName("optimizationResult");
+    dialog.setWindowTitle("Optimization");
+    auto* layout = new QVBoxLayout(&dialog);
+    auto* label = new QLabel(text);
+    label->setWordWrap(true);
+    layout->addWidget(label);
+    auto* list = new QPlainTextEdit(details);
+    list->setObjectName("optimizationValues");
+    list->setReadOnly(true);
+    list->setMinimumHeight(120);
+    layout->addWidget(list, 1);
+    auto* buttons = new QDialogButtonBox;
+    auto* apply = buttons->addButton("Apply", QDialogButtonBox::AcceptRole);
+    apply->setObjectName("optimizationApply");
+    apply->setDefault(true);
+    buttons->addButton("Discard", QDialogButtonBox::RejectRole);
+    addMemoryControls(layout, buttons, document, memorizeOld);
+    layout->addWidget(buttons);
+    QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    return dialog.exec() == QDialog::Accepted;
+}
+
 /// Ranked list of the explored topologies; returns the row the user applies.
 std::optional<std::size_t> chooseTopology(QWidget* parent, const rf::Document& document,
-                                          const rf::TopologyExploration& exploration)
+                                          const rf::TopologyExploration& exploration, bool& memorizeOld)
 {
     QDialog dialog(parent);
     dialog.setObjectName("topologyResults");
@@ -415,6 +486,7 @@ std::optional<std::size_t> chooseTopology(QWidget* parent, const rf::Document& d
     layout->addWidget(note);
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
     buttons->button(QDialogButtonBox::Ok)->setText("Apply selected");
+    addMemoryControls(layout, buttons, document, memorizeOld);
     layout->addWidget(buttons);
     QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
     QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
@@ -425,7 +497,7 @@ std::optional<std::size_t> chooseTopology(QWidget* parent, const rf::Document& d
     return static_cast<std::size_t>(table->currentRow());
 }
 
-std::optional<rf::Document> runExploration(QWidget* parent, const rf::Document& document,
+OptimizationOutcome runExploration(QWidget* parent, const rf::Document& document,
                                            const rf::TopologyOptions& options)
 {
     try {
@@ -452,24 +524,26 @@ std::optional<rf::Document> runExploration(QWidget* parent, const rf::Document& 
             for (const auto& line : exploration.skipped) lines << QString::fromStdString(line);
             box.setDetailedText(lines.join('\n'));
             box.exec();
-            return std::nullopt;
+            return {};
         }
-        const auto chosen = chooseTopology(parent, document, exploration);
-        if (!chosen) return std::nullopt;
+        OptimizationOutcome outcome;
+        const auto chosen = chooseTopology(parent, document, exploration, outcome.memorizeOld);
+        if (!chosen) return outcome;  // the old network may still have been memorized
         auto next = document;
         next.components = exploration.results[*chosen].optimization.components;
         const int count = static_cast<int>(next.components.size());
         next.selected = count == 0 ? -1 : (document.selected >= 0 && document.selected < count ? document.selected : 0);
-        return next;
+        outcome.network = std::move(next);
+        return outcome;
     } catch (const std::exception& e) {
         QMessageBox::warning(parent, "Cannot optimize", e.what());
-        return std::nullopt;
+        return {};
     }
 }
 }
 
-std::optional<rf::Document> optimizationWizard(QWidget* parent, const rf::Document& document,
-                                               const rf::Sweep& sweep, bool terminated)
+OptimizationOutcome optimizationWizard(QWidget* parent, const rf::Document& document,
+                                       const rf::Sweep& sweep, bool terminated)
 {
     QDialog dialog(parent);
     dialog.setObjectName("optimizationWizard");
@@ -571,7 +645,7 @@ std::optional<rf::Document> optimizationWizard(QWidget* parent, const rf::Docume
     };
     for (auto* box : {explore, ladders, resonant, lines})
         QObject::connect(box, &QCheckBox::toggled, &dialog, updateOk);
-    if (dialog.exec() != QDialog::Accepted) return std::nullopt;
+    if (dialog.exec() != QDialog::Accepted) return {};
 
     rf::OptimizationSettings settings;
     settings.sweep = sweep;
@@ -625,7 +699,7 @@ std::optional<rf::Document> optimizationWizard(QWidget* parent, const rf::Docume
                 QString("No better network was found, so the network is unchanged.\n\n%1\n\n"
                         "Try a wider value range, more effort, or a topology with more elements.")
                     .arg(margins()));
-            return std::nullopt;
+            return {};
         }
         QString text = result.allLimitsMet
             ? QString("All %1 limit(s) are met.").arg(result.limitsEvaluated)
@@ -640,14 +714,12 @@ std::optional<rf::Document> optimizationWizard(QWidget* parent, const rf::Docume
             details += QString("%1. %2: %3\n").arg(i + 1)
                 .arg(QString::fromStdString(rf::connectionName(next.components[i].connection)),
                      componentDescription(next.components[i]));
-        QMessageBox box(result.allLimitsMet ? QMessageBox::Question : QMessageBox::Warning,
-                        "Optimization", text, QMessageBox::Apply | QMessageBox::Discard, parent);
-        box.setDefaultButton(QMessageBox::Apply);
-        box.setDetailedText(details);
-        if (box.exec() != QMessageBox::Apply) return std::nullopt;
-        return next;
+        OptimizationOutcome outcome;
+        if (confirmResult(parent, text, details, document, outcome.memorizeOld))
+            outcome.network = std::move(next);
+        return outcome;
     } catch (const std::exception& e) {
         QMessageBox::warning(parent, "Cannot optimize", e.what());
-        return std::nullopt;
+        return {};
     }
 }

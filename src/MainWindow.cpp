@@ -8,6 +8,7 @@
 #include "QucsExport.h"
 #include "SmithChartWidget.h"
 #include "SchematicWidget.h"
+#include "Synthesis.h"
 #include "SynthesisDialogs.h"
 #include "Touchstone.h"
 #include "UpdateCheck.h"
@@ -734,13 +735,22 @@ void MainWindow::ensureFrequencyResponse()
                 });
         connect(response_, &FrequencyResponseDialog::optimizationRequested, this,
                 [this](const rf::Sweep& sweep, bool terminated) {
-                    const auto value = optimizationWizard(this, document_, sweep, terminated);
-                    if (value) change([&](rf::Document& d) {
-                        // The network may have a different number of components, so the
-                        // selection comes with it.
-                        d.components = value->components;
-                        d.selected = value->selected;
+                    const auto outcome = optimizationWizard(this, document_, sweep, terminated);
+                    if (!outcome.network && !outcome.memorizeOld) return;
+                    // One undoable step: the old network may be memorized, the optimized network
+                    // replaces it (the component count can differ, so the selection comes with
+                    // it) and is memorized as "Opt N".
+                    rf::OptimizationMemorized stored;
+                    const bool changed = change([&](rf::Document& d) {
+                        stored = rf::applyOptimization(d, outcome.network ? &*outcome.network : nullptr,
+                                                       outcome.memorizeOld);
                     });
+                    if (changed && ((outcome.network && !stored.optimized)
+                                    || (outcome.memorizeOld && !stored.before)))
+                        QMessageBox::warning(this, tr("Memory full"),
+                            tr("At most %1 networks can be memorized, so not every network could be "
+                               "memorized. Remove a memorized network first.")
+                                .arg(rf::maxMemorizedNetworks));
                 });
         connect(response_, &FrequencyResponseDialog::memoryVisibilityChanged, this,
                 [this](int index, bool visible) {

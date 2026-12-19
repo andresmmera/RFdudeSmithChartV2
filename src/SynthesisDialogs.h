@@ -10,13 +10,25 @@ class QWidget;
 std::optional<rf::Document> matchWizard(QWidget* parent, const rf::Document& document);
 std::optional<rf::Document> filterWizard(QWidget* parent, const rf::Document& document);
 
+/// @brief What the user decided in the optimization wizard.
+struct OptimizationOutcome
+{
+    /// Set when the user applied a result: its components and selection replace the network.
+    std::optional<rf::Document> network;
+    /// The user asked to memorize the old network. It holds whether or not a result was applied.
+    bool memorizeOld = false;
+};
+
 /// @brief Asks for the optimization options, runs the optimizer and offers its result.
 /// @details Adjusts the component values of the current network so that the response limits
-/// of @p document are met over @p sweep (see rf::optimizeMatch()). Nothing is changed unless
-/// the user applies the result.
+/// of @p document are met over @p sweep (see rf::optimizeMatch()), or, if the user asks for it,
+/// picks the best of several common topologies (see rf::exploreTopologies()). Nothing is
+/// changed here: the caller carries out the outcome with rf::applyOptimization(), which also
+/// memorizes the optimized network as "Opt N". The result dialogs offer a button to memorize the
+/// old network (not offered for an empty network).
 /// @param sweep Sweep of the response view that the limits are checked on.
 /// @param terminated True for the terminated S11 view, false for two-port S-parameters.
-/// @return The document with the optimized components, or std::nullopt if the user cancelled,
-/// nothing better was found or the optimization could not be run.
-std::optional<rf::Document> optimizationWizard(QWidget* parent, const rf::Document& document,
-                                               const rf::Sweep& sweep, bool terminated);
+/// @return The outcome; empty if the user cancelled, nothing better was found or the
+/// optimization could not be run.
+OptimizationOutcome optimizationWizard(QWidget* parent, const rf::Document& document,
+                                       const rf::Sweep& sweep, bool terminated);
