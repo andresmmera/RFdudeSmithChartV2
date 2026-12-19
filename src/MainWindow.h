@@ -1,5 +1,6 @@
 #pragma once
 
+#include "FrequencyResponse.h"
 #include "RfModel.h"
 
 #include <QMainWindow>
@@ -86,6 +87,9 @@ private:
     void chooseReferenceOverlay();
     void clearReferenceOverlay();
     void ensureFrequencyResponse();
+    /// @brief Optimizes the current network against the response limits and applies the outcome.
+    /// @param askOptions True: the wizard with its options dialog. False: the default options at once.
+    void optimizeNetwork(const rf::Sweep& sweep, bool terminated, bool askOptions);
     void checkForUpdates();
 
     rf::Document document_;

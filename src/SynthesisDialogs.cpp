@@ -542,6 +542,76 @@ OptimizationOutcome runExploration(QWidget* parent, const rf::Document& document
 }
 }
 
+namespace {
+/// What the user asked for: optimize the current topology, or try several.
+struct OptimizationRequest
+{
+    rf::OptimizationSettings settings;
+    bool explore = false;
+    rf::TopologyOptions topologies;  ///< Used when @ref explore is set.
+};
+
+/// Runs an optimization or an exploration with progress, shows the result and returns the decision.
+OptimizationOutcome runOptimization(QWidget* parent, const rf::Document& document,
+                                    const OptimizationRequest& request)
+{
+    if (request.explore) return runExploration(parent, document, request.topologies);
+    const auto& settings = request.settings;
+    try {
+        QProgressDialog progress("Optimizing the network...", "Stop", 0, settings.maxEvaluations, parent);
+        progress.setObjectName("optimizeProgress");
+        progress.setWindowTitle("Optimization");
+        progress.setWindowModality(Qt::WindowModal);
+        progress.setMinimumDuration(0);
+        progress.setAutoClose(false);
+        progress.setAutoReset(false);
+        progress.setValue(0);
+        const auto result = rf::optimizeMatch(document, settings, [&](int evaluations, double cost) {
+            progress.setLabelText(QString("Optimizing the network...\nEvaluations: %1   Best cost: %2")
+                                      .arg(evaluations).arg(cost, 0, 'g', 4));
+            progress.setValue(std::min(evaluations, settings.maxEvaluations));  // also processes events
+            return !progress.wasCanceled();
+        });
+        progress.close();
+
+        const auto margins = [&] {
+            return QString("Worst margin: %1 dB (limit \"%2\" at %3 MHz); before: %4 dB.")
+                .arg(result.finalWorstMarginDb, 0, 'f', 2)
+                .arg(QString::fromStdString(result.finalWorstLimit))
+                .arg(result.finalWorstFrequencyMHz, 0, 'g', 9)
+                .arg(result.initialWorstMarginDb, 0, 'f', 2);
+        };
+        if (!result.improved) {
+            QMessageBox::information(parent, "Optimization",
+                QString("No better network was found, so the network is unchanged.\n\n%1\n\n"
+                        "Try a wider value range, more effort, or a topology with more elements.")
+                    .arg(margins()));
+            return {};
+        }
+        QString text = result.allLimitsMet
+            ? QString("All %1 limit(s) are met.").arg(result.limitsEvaluated)
+            : QString("The limits could not all be met with this network; this is the best result found. "
+                      "A topology with more elements, or a wider value range, may be needed.");
+        if (result.cancelled) text += "\nThe search was stopped early.";
+        text += "\n\n" + margins() + "\n\nApply the optimized values?";
+        auto next = document;
+        next.components = result.components;
+        QString details;
+        for (std::size_t i = 0; i < next.components.size(); ++i)
+            details += QString("%1. %2: %3\n").arg(i + 1)
+                .arg(QString::fromStdString(rf::connectionName(next.components[i].connection)),
+                     componentDescription(next.components[i]));
+        OptimizationOutcome outcome;
+        if (confirmResult(parent, text, details, document, outcome.memorizeOld))
+            outcome.network = std::move(next);
+        return outcome;
+    } catch (const std::exception& e) {
+        QMessageBox::warning(parent, "Cannot optimize", e.what());
+        return {};
+    }
+}
+}
+
 OptimizationOutcome optimizationWizard(QWidget* parent, const rf::Document& document,
                                        const rf::Sweep& sweep, bool terminated)
 {
@@ -665,68 +735,26 @@ OptimizationOutcome optimizationWizard(QWidget* parent, const rf::Document& docu
     settings.lineImpedances = impedances->isChecked();
     settings.resistors = resistors->isChecked();
 
+    OptimizationRequest request;
+    request.settings = settings;
     if (explore->isChecked()) {
-        rf::TopologyOptions options;
-        options.optimization = settings;
-        options.optimization.maxEvaluations = std::max(300, settings.maxEvaluations / 3);  // per topology
-        options.maxSections = maxSections->value();
-        options.lumpedLadders = ladders->isChecked();
-        options.mixedLadders = mixed->isChecked();
-        options.resonantNetworks = resonant->isChecked();
-        options.transmissionLines = lines->isChecked();
-        return runExploration(parent, document, options);
+        request.explore = true;
+        request.topologies.optimization = settings;
+        request.topologies.optimization.maxEvaluations = std::max(300, settings.maxEvaluations / 3);  // per topology
+        request.topologies.maxSections = maxSections->value();
+        request.topologies.lumpedLadders = ladders->isChecked();
+        request.topologies.mixedLadders = mixed->isChecked();
+        request.topologies.resonantNetworks = resonant->isChecked();
+        request.topologies.transmissionLines = lines->isChecked();
     }
+    return runOptimization(parent, document, request);
+}
 
-    try {
-        QProgressDialog progress("Optimizing the network...", "Stop", 0, settings.maxEvaluations, parent);
-        progress.setObjectName("optimizeProgress");
-        progress.setWindowTitle("Optimization");
-        progress.setWindowModality(Qt::WindowModal);
-        progress.setMinimumDuration(0);
-        progress.setAutoClose(false);
-        progress.setAutoReset(false);
-        progress.setValue(0);
-        const auto result = rf::optimizeMatch(document, settings, [&](int evaluations, double cost) {
-            progress.setLabelText(QString("Optimizing the network...\nEvaluations: %1   Best cost: %2")
-                                      .arg(evaluations).arg(cost, 0, 'g', 4));
-            progress.setValue(std::min(evaluations, settings.maxEvaluations));  // also processes events
-            return !progress.wasCanceled();
-        });
-        progress.close();
-
-        const auto margins = [&] {
-            return QString("Worst margin: %1 dB (limit \"%2\" at %3 MHz); before: %4 dB.")
-                .arg(result.finalWorstMarginDb, 0, 'f', 2)
-                .arg(QString::fromStdString(result.finalWorstLimit))
-                .arg(result.finalWorstFrequencyMHz, 0, 'g', 9)
-                .arg(result.initialWorstMarginDb, 0, 'f', 2);
-        };
-        if (!result.improved) {
-            QMessageBox::information(parent, "Optimization",
-                QString("No better network was found, so the network is unchanged.\n\n%1\n\n"
-                        "Try a wider value range, more effort, or a topology with more elements.")
-                    .arg(margins()));
-            return {};
-        }
-        QString text = result.allLimitsMet
-            ? QString("All %1 limit(s) are met.").arg(result.limitsEvaluated)
-            : QString("The limits could not all be met with this network; this is the best result found. "
-                      "A topology with more elements, or a wider value range, may be needed.");
-        if (result.cancelled) text += "\nThe search was stopped early.";
-        text += "\n\n" + margins() + "\n\nApply the optimized values?";
-        auto next = document;
-        next.components = result.components;
-        QString details;
-        for (std::size_t i = 0; i < next.components.size(); ++i)
-            details += QString("%1. %2: %3\n").arg(i + 1)
-                .arg(QString::fromStdString(rf::connectionName(next.components[i].connection)),
-                     componentDescription(next.components[i]));
-        OptimizationOutcome outcome;
-        if (confirmResult(parent, text, details, document, outcome.memorizeOld))
-            outcome.network = std::move(next);
-        return outcome;
-    } catch (const std::exception& e) {
-        QMessageBox::warning(parent, "Cannot optimize", e.what());
-        return {};
-    }
+OptimizationOutcome optimizationRun(QWidget* parent, const rf::Document& document,
+                                    const rf::Sweep& sweep, bool terminated)
+{
+    OptimizationRequest request;  // the defaults of rf::OptimizationSettings: the wizard's "Normal" choices
+    request.settings.sweep = sweep;
+    request.settings.terminated = terminated;
+    return runOptimization(parent, document, request);
 }

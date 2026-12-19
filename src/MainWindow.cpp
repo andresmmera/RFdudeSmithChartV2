@@ -734,24 +734,7 @@ void MainWindow::ensureFrequencyResponse()
                     change([limits](rf::Document& d) { d.responseLimits = limits; });
                 });
         connect(response_, &FrequencyResponseDialog::optimizationRequested, this,
-                [this](const rf::Sweep& sweep, bool terminated) {
-                    const auto outcome = optimizationWizard(this, document_, sweep, terminated);
-                    if (!outcome.network && !outcome.memorizeOld) return;
-                    // One undoable step: the old network may be memorized, the optimized network
-                    // replaces it (the component count can differ, so the selection comes with
-                    // it) and is memorized as "Opt N".
-                    rf::OptimizationMemorized stored;
-                    const bool changed = change([&](rf::Document& d) {
-                        stored = rf::applyOptimization(d, outcome.network ? &*outcome.network : nullptr,
-                                                       outcome.memorizeOld);
-                    });
-                    if (changed && ((outcome.network && !stored.optimized)
-                                    || (outcome.memorizeOld && !stored.before)))
-                        QMessageBox::warning(this, tr("Memory full"),
-                            tr("At most %1 networks can be memorized, so not every network could be "
-                               "memorized. Remove a memorized network first.")
-                                .arg(rf::maxMemorizedNetworks));
-                });
+                [this](const rf::Sweep& sweep, bool terminated) { optimizeNetwork(sweep, terminated, true); });
         connect(response_, &FrequencyResponseDialog::memoryVisibilityChanged, this,
                 [this](int index, bool visible) {
                     change([=](rf::Document& d) {
@@ -821,6 +804,27 @@ void MainWindow::recallMemory(int index)
             rf::recall(d, memory);
         });
     });
+}
+
+void MainWindow::optimizeNetwork(const rf::Sweep& sweep, bool terminated, bool askOptions)
+{
+    const auto outcome = askOptions ? optimizationWizard(this, document_, sweep, terminated)
+                                    : optimizationRun(this, document_, sweep, terminated);
+    if (!outcome.network && !outcome.memorizeOld) return;
+    // One undoable step: the old network may be memorized, the optimized network
+    // replaces it (the component count can differ, so the selection comes with
+    // it) and is memorized as "Opt N".
+    rf::OptimizationMemorized stored;
+    const bool changed = change([&](rf::Document& d) {
+        stored = rf::applyOptimization(d, outcome.network ? &*outcome.network : nullptr,
+                                       outcome.memorizeOld);
+    });
+    if (changed && ((outcome.network && !stored.optimized)
+                    || (outcome.memorizeOld && !stored.before)))
+        QMessageBox::warning(this, tr("Memory full"),
+            tr("At most %1 networks can be memorized, so not every network could be "
+               "memorized. Remove a memorized network first.")
+                .arg(rf::maxMemorizedNetworks));
 }
 
 void MainWindow::showFrequencyResponse()

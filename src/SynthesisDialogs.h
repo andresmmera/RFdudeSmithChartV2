@@ -32,3 +32,10 @@ struct OptimizationOutcome
 /// optimization could not be run.
 OptimizationOutcome optimizationWizard(QWidget* parent, const rf::Document& document,
                                        const rf::Sweep& sweep, bool terminated);
+
+/// @brief Optimizes the current network at once, with the wizard's default options.
+/// @details Same as optimizationWizard() without the options dialog: the current topology is
+/// kept, the search effort, value range and safety margin are the default ones, and line
+/// lengths and impedances are varied. The progress and result dialogs are shown.
+OptimizationOutcome optimizationRun(QWidget* parent, const rf::Document& document,
+                                    const rf::Sweep& sweep, bool terminated);
