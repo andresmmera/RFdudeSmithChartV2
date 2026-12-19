@@ -83,9 +83,12 @@ QComboBox* choices(QFormLayout* form, const QString& label, const QString& name,
     return box;
 }
 
+/// @param decorate Optional: adjusts the new document further (for example adds limits) and returns
+/// text for the preview. It may throw to reject the current settings.
 std::optional<rf::Document> runWizard(QDialog& dialog, QVBoxLayout* layout,
                                       const rf::Document& original,
-                                      const std::function<rf::Document()>& generate)
+                                      const std::function<rf::Document()>& generate,
+                                      const std::function<QString(rf::Document&)>& decorate = {})
 {
     auto* warning = new QLabel("Applying replaces the current network and its start/goal impedances. "
                                "Cancel leaves it unchanged. Replacement can be undone.");
@@ -118,6 +121,7 @@ std::optional<rf::Document> runWizard(QDialog& dialog, QVBoxLayout* layout,
             next.selected = generated.selected;
             next.vswrCircle = generated.vswrCircle;
             next.qCurves = original.qCurves || generated.qCurves;
+            const QString extra = decorate ? decorate(next) : QString();
             const auto evaluation = rf::evaluate(next);
             QString text = QString::fromStdString(next.title)
                            + QString("\nFrequency: %1 MHz; Z0: %2 Ω\nStart: %3\nGoal: %4\n\n")
@@ -131,6 +135,7 @@ std::optional<rf::Document> runWizard(QDialog& dialog, QVBoxLayout* layout,
                             .arg(QString::fromStdString(rf::connectionName(c.connection)), componentDescription(c));
             }
             text += "\nEndpoint: " + impedanceText(evaluation.nodes.back());
+            if (!extra.isEmpty()) text += "\n\n" + extra;
             preview->setPlainText(text);
             result = std::move(next);
             buttons->button(QDialogButtonBox::Ok)->setEnabled(true);
@@ -148,6 +153,8 @@ std::optional<rf::Document> runWizard(QDialog& dialog, QVBoxLayout* layout,
         QObject::connect(spin, &QSpinBox::valueChanged, &dialog, update);
     for (auto* box : dialog.findChildren<QComboBox*>())
         QObject::connect(box, &QComboBox::currentIndexChanged, &dialog, update);
+    for (auto* check : dialog.findChildren<QCheckBox*>())
+        QObject::connect(check, &QCheckBox::toggled, &dialog, update);
     QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
         // Re-read values after the focused spin box has committed its edit.
         // MainWindow applies this returned document as a single undo operation.
@@ -161,7 +168,7 @@ std::optional<rf::Document> runWizard(QDialog& dialog, QVBoxLayout* layout,
 }
 }
 
-std::optional<rf::Document> matchWizard(QWidget* parent, const rf::Document& document)
+std::optional<MatchOutcome> matchWizard(QWidget* parent, const rf::Document& document)
 {
     QDialog dialog(parent);
     dialog.setObjectName("matchWizard");
@@ -173,7 +180,37 @@ std::optional<rf::Document> matchWizard(QWidget* parent, const rf::Document& doc
                          {"Lumped low-pass", "Lumped high-pass", "Quarter-wave transformer",
                           "Single stub", "Double stub", "Pi network", "Tee network",
                           "Tapped resonator", "Double-tapped resonator"});
+    auto* broadband = new QCheckBox("Broadband matching");
+    broadband->setObjectName("matchBroadband");
+    broadband->setToolTip("Match over a band instead of at one frequency: the network is designed at the "
+                          "centre of the band, an S11 limit is added, and the network is optimized to meet it.");
+    form->addRow(broadband);
     auto* frequency = addFrequencyRow(form, "Design frequency", "matchFrequency", document.frequencyMHz);
+    auto* frequencyLabel = form->labelForField(frequency->parentWidget());
+    auto* bandBox = new QGroupBox("Design Band");
+    bandBox->setObjectName("matchBand");
+    auto* bandForm = new QFormLayout(bandBox);
+    auto* bandStart = addFrequencyRow(bandForm, "Start Freq.", "matchBandStart", document.frequencyMHz * 0.8);
+    auto* bandStop = addFrequencyRow(bandForm, "End Freq.", "matchBandStop", document.frequencyMHz * 1.2);
+    auto* targetS11 = field(bandForm, "Target S11 (dB)", "matchTargetS11", -15,
+                            std::max(document.decimalPlaces, 1), -100, -0.1);
+    targetS11->setToolTip("S11 must stay at or below this level over the whole band.");
+    auto* bandNote = new QLabel("Designed at the centre of the band. Applying also adds an S11 limit over "
+                                "the band and starts the optimization of the new network.");
+    bandNote->setWordWrap(true);
+    bandForm->addRow(bandNote);
+    bandBox->setVisible(false);
+    layout->addWidget(bandBox);
+    const auto updateBroadband = [&dialog, broadband, frequency, frequencyLabel, bandBox] {
+        const bool on = broadband->isChecked();
+        frequency->parentWidget()->setVisible(!on);
+        if (frequencyLabel) frequencyLabel->setVisible(!on);
+        bandBox->setVisible(on);
+        if (auto* buttons = dialog.findChild<QDialogButtonBox*>())
+            buttons->button(QDialogButtonBox::Ok)->setText(on ? "Replace network and optimize"
+                                                              : "Replace network");
+    };
+    QObject::connect(broadband, &QCheckBox::toggled, broadband, updateBroadband);
     // Start and goal impedances sit side by side, each with R + jX on one line.
     auto* terminations = new QHBoxLayout;
     layout->addLayout(terminations);
@@ -272,7 +309,7 @@ std::optional<rf::Document> matchWizard(QWidget* parent, const rf::Document& doc
     QObject::connect(weighting, &QComboBox::currentIndexChanged, weighting, updateControls);
     updateControls();
     layout->addWidget(note);
-    return runWizard(dialog, layout, document, [&] {
+    const auto generate = [&] {
         rf::MatchSpecification s;
         s.type = static_cast<rf::MatchType>(type->currentIndex());
         s.sections = sections->value();
@@ -288,10 +325,57 @@ std::optional<rf::Document> matchWizard(QWidget* parent, const rf::Document& doc
                        fieldValue(startX, document.startOhms.imag())};
         s.goalOhms = {fieldValue(goalR, document.goalOhms.real()),
                       fieldValue(goalX, document.goalOhms.imag())};
-        s.frequencyMHz = frequency->value();
+        if (broadband->isChecked()) {
+            if (!(bandStop->value() > bandStart->value()))
+                throw std::invalid_argument("The end frequency must be above the start frequency.");
+            if (s.goalOhms.imag() != 0)
+                throw std::invalid_argument("Broadband matching needs a purely resistive goal impedance: "
+                                            "S11 is measured against its resistance.");
+            s.frequencyMHz = (bandStart->value() + bandStop->value()) / 2;
+        } else {
+            s.frequencyMHz = frequency->value();
+        }
         s.referenceOhms = document.referenceOhms;
         return rf::synthesizeMatch(s);
-    });
+    };
+    // Broadband matching also sets the goal: an S11 limit over the band, shown on a sweep that
+    // surrounds it, in the terminated view where the load is matched.
+    const auto decorate = [&](rf::Document& next) -> QString {
+        if (!broadband->isChecked()) return {};
+        const double low = bandStart->value();
+        const double high = bandStop->value();
+        rf::ResponseLimit limit;
+        limit.name = "MatchMe S11";
+        limit.trace = rf::LimitTrace::S11;
+        limit.type = rf::LimitType::Maximum;
+        limit.startMHz = low;
+        limit.stopMHz = high;
+        limit.levelDb = targetS11->value();
+        auto& limits = next.responseLimits;
+        const auto same = std::find_if(limits.begin(), limits.end(),
+                                       [&](const rf::ResponseLimit& l) { return l.name == limit.name; });
+        if (same != limits.end()) *same = limit;
+        else if (limits.size() >= rf::maxResponseLimits)
+            throw std::invalid_argument("At most " + std::to_string(rf::maxResponseLimits)
+                                        + " limits can be defined; remove one first.");
+        else limits.push_back(limit);
+        next.frequencyResponseConfigured = true;
+        next.frequencyResponseStartMHz = std::max(low - (high - low), low / 10);
+        next.frequencyResponseStopMHz = std::min(high + (high - low), 1e12);
+        next.frequencyResponsePoints = 401;
+        next.frequencyResponseLogarithmic = high / low > 10;
+        next.frequencyResponsePortOhms = next.goalOhms.real();
+        next.frequencyResponseTerminated = true;
+        return QString("Broadband matching: S11 <= %1 dB over %2 - %3 MHz (designed at %4 MHz).\n"
+                       "The limit \"%5\" is added, the response sweep is set to %6 - %7 MHz (terminated S11 view) "
+                       "and the new network is then optimized.")
+            .arg(limit.levelDb, 0, 'g', 6).arg(low, 0, 'g', 9).arg(high, 0, 'g', 9)
+            .arg(next.frequencyMHz, 0, 'g', 9).arg(QString::fromStdString(limit.name))
+            .arg(next.frequencyResponseStartMHz, 0, 'g', 9).arg(next.frequencyResponseStopMHz, 0, 'g', 9);
+    };
+    auto result = runWizard(dialog, layout, document, generate, decorate);
+    if (!result) return std::nullopt;
+    return MatchOutcome{std::move(*result), broadband->isChecked()};
 }
 
 std::optional<rf::Document> filterWizard(QWidget* parent, const rf::Document& document)
@@ -583,9 +667,12 @@ OptimizationOutcome runOptimization(QWidget* parent, const rf::Document& documen
         };
         if (!result.improved) {
             QMessageBox::information(parent, "Optimization",
-                QString("No better network was found, so the network is unchanged.\n\n%1\n\n"
-                        "Try a wider value range, more effort, or a topology with more elements.")
-                    .arg(margins()));
+                result.allLimitsMet
+                    ? QString("The network already meets all %1 limit(s), so nothing was changed.\n\n%2")
+                          .arg(result.limitsEvaluated).arg(margins())
+                    : QString("No better network was found, so the network is unchanged.\n\n%1\n\n"
+                              "Try a wider value range, more effort, or a topology with more elements.")
+                          .arg(margins()));
             return {};
         }
         QString text = result.allLimitsMet

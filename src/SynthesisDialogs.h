@@ -7,7 +7,14 @@
 
 class QWidget;
 
-std::optional<rf::Document> matchWizard(QWidget* parent, const rf::Document& document);
+/// @brief Result of the MatchMe wizard.
+struct MatchOutcome
+{
+    rf::Document document;  ///< The new network; for broadband matching also the S11 limit and sweep.
+    bool optimize = false;  ///< Broadband matching: the caller should optimize the new network at once.
+};
+
+std::optional<MatchOutcome> matchWizard(QWidget* parent, const rf::Document& document);
 std::optional<rf::Document> filterWizard(QWidget* parent, const rf::Document& document);
 
 /// @brief What the user decided in the optimization wizard.

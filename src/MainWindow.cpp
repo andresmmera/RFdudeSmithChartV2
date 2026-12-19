@@ -399,7 +399,16 @@ void MainWindow::buildActions()
 
     auto* match = action(network, tr("MatchMe wizard..."), QKeySequence("W"), "matchWizard", [this] {
         const auto value = matchWizard(this, document_);
-        if (value) change([&](rf::Document& d) { d = *value; });
+        if (!value || !change([&](rf::Document& d) { d = value->document; })) return;
+        // Broadband matching came with an S11 limit and a terminated-view sweep: show them and
+        // optimize the new network against the limit right away.
+        if (!value->optimize || document_.components.empty()) return;
+        twoPortResponse_ = false;  // a freshly created panel must not switch to the two-port view
+        showFrequencyResponse();
+        optimizeNetwork({document_.frequencyResponseStartMHz, document_.frequencyResponseStopMHz,
+                         document_.frequencyResponsePoints, document_.frequencyResponseLogarithmic,
+                         document_.frequencyResponsePortOhms},
+                        true, false);
     });
     describe(match, tr("MatchMe"), tr("MatchMe wizard (W)"));
     synthesisBar->addAction(match);
