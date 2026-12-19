@@ -2,6 +2,7 @@
 #include "Touchstone.h"
 
 #include <algorithm>
+#include <array>
 #include <limits>
 #include <random>
 #include <cmath>
@@ -1066,6 +1067,249 @@ OptimizationResult optimizeMatch(const Document& document, const OptimizationSet
         result.allLimitsMet = before.worstDb >= 0;
     }
     return result;
+}
+
+
+// ---------------------------------------------------------------------------------------------
+// Exploration of common matching topologies.
+// ---------------------------------------------------------------------------------------------
+namespace {
+
+struct Candidate
+{
+    std::string name;
+    std::string group;  ///< Variants of one topology share a group; only the best is kept.
+    MatchSpecification specification;
+};
+
+/// True if @p a is a better result than @p b (see exploreTopologies()).
+bool ranksBefore(const TopologyResult& a, const TopologyResult& b)
+{
+    const bool metA = a.optimization.allLimitsMet;
+    const bool metB = b.optimization.allLimitsMet;
+    if (metA != metB) return metA;
+    if (metA && a.elements != b.elements) return a.elements < b.elements;
+    return a.optimization.finalWorstMarginDb > b.optimization.finalWorstMarginDb;
+}
+
+std::string sections(int count)
+{
+    return std::to_string(count) + (count == 1 ? " section" : " sections");
+}
+
+std::vector<Candidate> commonCandidates(const MatchSpecification& base, const TopologyOptions& o,
+                                        double chebyshevReflection)
+{
+    std::vector<Candidate> list;
+    const auto add = [&](std::string name, std::string group, const MatchSpecification& spec) {
+        list.push_back({std::move(name), std::move(group), spec});
+    };
+    const double rLow = std::min(base.startOhms.real(), base.goalOhms.real());
+    const double rHigh = std::max(base.startOhms.real(), base.goalOhms.real());
+    const double minimumQ = std::sqrt(std::max(rHigh / rLow - 1, 0.0));
+    const std::array<double, 2> loadedQ{1.2 * minimumQ + 0.5, 2 * minimumQ + 2};
+    const int most = std::clamp(o.maxSections, 1, 10);
+
+    if (o.lumpedLadders) {
+        for (int n = 1; n <= most; ++n) {
+            auto spec = base;
+            spec.sections = n;
+            spec.type = MatchType::LowPass;
+            add("Lumped low-pass, " + sections(n), "lp" + std::to_string(n), spec);
+            spec.type = MatchType::HighPass;
+            add("Lumped high-pass, " + sections(n), "hp" + std::to_string(n), spec);
+        }
+    }
+    if (o.resonantNetworks) {
+        constexpr std::array<std::pair<HalfBands, const char*>, 4> halves{{
+            {HalfBands::LpLp, "LP-LP"}, {HalfBands::LpHp, "LP-HP"},
+            {HalfBands::HpLp, "HP-LP"}, {HalfBands::HpHp, "HP-HP"}}};
+        for (const auto type : {MatchType::Pi, MatchType::Tee})
+            for (const auto& [band, label] : halves)
+                for (const double q : loadedQ) {
+                    auto spec = base;
+                    spec.type = type;
+                    spec.halves = band;
+                    spec.q = q;
+                    const std::string name = std::string(type == MatchType::Pi ? "Pi" : "Tee")
+                                             + " network (" + label + ")";
+                    add(name, name, spec);
+                }
+        for (const auto tap : {TapElement::Capacitor, TapElement::Inductor})
+            for (const double q : loadedQ) {
+                auto spec = base;
+                spec.type = MatchType::Tapped;
+                spec.tap = tap;
+                spec.q = q;
+                const std::string name = tap == TapElement::Capacitor ? "Tapped-C resonator"
+                                                                       : "Tapped-L resonator";
+                add(name, name, spec);
+            }
+    }
+    if (o.transmissionLines) {
+        const bool reactive = base.startOhms.imag() != 0;
+        for (int n = 1; n <= most; ++n) {
+            struct Weighting { SectionWeighting weighting; const char* label; };
+            for (const auto& w : {Weighting{SectionWeighting::EqualRatio, "equal ratio"},
+                                  Weighting{SectionWeighting::Binomial, "binomial"},
+                                  Weighting{SectionWeighting::Chebyshev, "Chebyshev"}}) {
+                if (n == 1 && w.weighting != SectionWeighting::EqualRatio) continue;
+                for (const auto start : {ReactanceMatch::Lumped, ReactanceMatch::LambdaEighth}) {
+                    if (!reactive && start == ReactanceMatch::LambdaEighth) continue;
+                    auto spec = base;
+                    spec.type = MatchType::QuarterWave;
+                    spec.sections = n;
+                    spec.weighting = w.weighting;
+                    spec.startReactance = start;
+                    spec.maxReflection = chebyshevReflection;
+                    const std::string name = "Quarter-wave, " + sections(n) + " (" + w.label
+                        + (reactive ? (start == ReactanceMatch::Lumped ? ", lumped reactance match"
+                                                                         : ", lambda/8 line match")
+                                    : "") + ")";
+                    add(name, "qw" + std::to_string(n), spec);
+                }
+            }
+        }
+        for (const auto type : {MatchType::SingleStub, MatchType::DoubleStub})
+            for (const auto stub : {StubTermination::Open, StubTermination::Shorted}) {
+                auto spec = base;
+                spec.type = type;
+                spec.stub = stub;
+                const std::string name = std::string(type == MatchType::SingleStub ? "Single " : "Double ")
+                                         + (stub == StubTermination::Open ? "open stub" : "shorted stub");
+                add(name, name, spec);
+            }
+    }
+    return list;
+}
+}
+
+TopologyExploration exploreTopologies(const Document& document, const TopologyOptions& options,
+                                      const ExplorationProgress& progress)
+{
+    const auto& settings = options.optimization;
+    if (!settings.terminated)
+        throw std::invalid_argument("Topologies can only be compared in the terminated S11 view.");
+    if (std::any_of(document.components.begin(), document.components.end(),
+                    [](const Component& c) { return c.kind == Kind::Measured; }))
+        throw std::invalid_argument("A network that contains measured blocks cannot be replaced "
+                                    "by other topologies.");
+    validate(document);
+    validate(settings.sweep);
+
+    // Band covered by the S11 limits inside the sweep.
+    double low = std::numeric_limits<double>::infinity();
+    double high = 0;
+    double tightest = 0;  // linear |S11| of the strictest maximum limit
+    for (const auto& limit : document.responseLimits) {
+        if (limit.trace != LimitTrace::S11) continue;
+        const double start = std::max(limit.startMHz, settings.sweep.startMHz);
+        const double stop = std::min(limit.stopMHz, settings.sweep.stopMHz);
+        if (start > stop) continue;
+        low = std::min(low, start);
+        high = std::max(high, stop);
+        if (limit.type == LimitType::Maximum) {
+            const double gamma = std::pow(10.0, limit.levelDb / 20);
+            tightest = tightest == 0 ? gamma : std::min(tightest, gamma);
+        }
+    }
+    if (!(high > 0))
+        throw std::invalid_argument("No S11 limit lies inside the sweep range.");
+
+    TopologyExploration exploration;
+    exploration.centerMHz = (low + high) / 2;
+    Complex load;
+    try {
+        load = startingImpedance(document, exploration.centerMHz).ohms();
+    } catch (const std::exception& e) {
+        throw std::invalid_argument(std::string("The load is not defined at the centre of the band: ")
+                                    + e.what());
+    }
+    if (!(load.real() > 0))
+        throw std::invalid_argument("The load needs a positive resistance at the centre of the band.");
+
+    MatchSpecification base;
+    base.startOhms = load;
+    base.goalOhms = {settings.sweep.portOhms, 0};
+    base.frequencyMHz = exploration.centerMHz;
+    base.referenceOhms = document.referenceOhms;
+    const double reflection = tightest > 0 ? std::clamp(tightest, 0.001, 0.5) : 0.05;
+    const auto candidates = commonCandidates(base, options, reflection);
+
+    const int total = static_cast<int>(candidates.size()) + (options.includeCurrent ? 1 : 0);
+    int index = 0;
+    bool stop = false;
+    std::vector<std::pair<std::string, std::string>> failed;  // group, "name: reason"
+    const auto optimize = [&](const std::string& name, const std::string& group,
+                              const Document& network, bool current) {
+        if (stop) return;
+        const int step = index++;
+        try {
+            const auto result = optimizeMatch(network, settings, [&](int evaluations, double cost) {
+                if (!progress) return true;
+                const double part = std::min(1.0, static_cast<double>(evaluations) / settings.maxEvaluations);
+                return progress((step + part) / total, name, step, total, cost);
+            });
+            TopologyResult entry;
+            entry.name = name;
+            entry.current = current;
+            entry.elements = static_cast<int>(result.components.size());
+            entry.optimization = result;
+            exploration.results.push_back(std::move(entry));
+            if (result.cancelled) stop = true;
+        } catch (const std::exception& e) {
+            failed.emplace_back(group, name + ": " + e.what());
+        }
+        if (progress && !stop && !progress(static_cast<double>(step + 1) / total, name, step, total, 0))
+            stop = true;
+    };
+
+    if (options.includeCurrent && !document.components.empty())
+        optimize("Current network", "current", document, true);
+    std::vector<std::string> groups;  // group of each entry of exploration.results, same order
+    std::size_t known = exploration.results.size();
+    groups.assign(known, "current");
+    for (const auto& candidate : candidates) {
+        if (stop) break;
+        Document network = document;
+        try {
+            auto generated = synthesizeMatch(candidate.specification);
+            if (generated.components.empty()) {
+                failed.emplace_back(candidate.group, candidate.name + ": no elements are needed");
+                ++index;
+                continue;
+            }
+            network.components = std::move(generated.components);
+            network.selected = 0;
+        } catch (const std::exception& e) {
+            failed.emplace_back(candidate.group, candidate.name + ": " + e.what());
+            ++index;
+            continue;
+        }
+        optimize(candidate.name, candidate.group, network, false);
+        while (groups.size() < exploration.results.size()) groups.push_back(candidate.group);
+    }
+    exploration.cancelled = stop;
+
+    // Keep the best variant of every topology.
+    std::vector<TopologyResult> kept;
+    std::vector<std::string> keptGroups;
+    for (std::size_t i = 0; i < exploration.results.size(); ++i) {
+        const auto same = std::find(keptGroups.begin(), keptGroups.end(), groups[i]);
+        if (same == keptGroups.end()) {
+            kept.push_back(std::move(exploration.results[i]));
+            keptGroups.push_back(groups[i]);
+        } else if (ranksBefore(exploration.results[i], kept[static_cast<std::size_t>(same - keptGroups.begin())])) {
+            kept[static_cast<std::size_t>(same - keptGroups.begin())] = std::move(exploration.results[i]);
+        }
+    }
+    std::stable_sort(kept.begin(), kept.end(), ranksBefore);
+    // A variant that does not apply is only worth mentioning if no variant of that topology did.
+    for (const auto& [group, message] : failed)
+        if (std::find(keptGroups.begin(), keptGroups.end(), group) == keptGroups.end())
+            exploration.skipped.push_back(message);
+    exploration.results = std::move(kept);
+    return exploration;
 }
 
 }

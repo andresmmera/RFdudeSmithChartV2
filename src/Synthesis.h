@@ -133,4 +133,58 @@ using OptimizationProgress = std::function<bool(int evaluations, double bestCost
 OptimizationResult optimizeMatch(const Document& document, const OptimizationSettings& settings,
                                  const OptimizationProgress& progress = {});
 
+
+/// @brief Options of exploreTopologies().
+struct TopologyOptions
+{
+    /// Sweep, view and search options shared by every topology. The view must be the terminated
+    /// S11 view, and maxEvaluations is the budget of each topology, not of the whole exploration.
+    OptimizationSettings optimization;
+    int maxSections = 3;             ///< Largest number of sections of ladders and quarter-wave transformers.
+    bool lumpedLadders = true;       ///< Low-pass and high-pass L-section ladders.
+    bool resonantNetworks = true;    ///< Pi, Tee and tapped-C / tapped-L networks.
+    bool transmissionLines = true;   ///< Quarter-wave transformers and single / double stubs.
+    bool includeCurrent = true;      ///< Also optimize the network that is in the document.
+};
+
+struct TopologyResult
+{
+    std::string name;                ///< For example "Pi network (LP-HP)".
+    bool current = false;            ///< The network that was in the document.
+    int elements = 0;                ///< Number of components.
+    OptimizationResult optimization; ///< Includes the optimized components and the margins.
+};
+
+struct TopologyExploration
+{
+    std::vector<TopologyResult> results;  ///< Best first, see exploreTopologies().
+    std::vector<std::string> skipped;     ///< "name: reason" of topologies that do not apply.
+    bool cancelled = false;
+    double centerMHz = 0;                 ///< Frequency at which the topologies were designed.
+};
+
+/// @brief Progress callback of exploreTopologies().
+/// @param fraction Overall progress, 0 to 1.
+/// @param topology Name of the topology being optimized.
+/// @param index Zero-based number of that topology, out of @p total.
+/// @param bestCost Best cost found so far for that topology.
+/// Return false to stop; the topologies finished so far are still returned.
+using ExplorationProgress = std::function<bool(double fraction, const std::string& topology,
+                                               int index, int total, double bestCost)>;
+
+/// @brief Tries common matching topologies and optimizes each against the response limits.
+/// @details The load is the starting impedance at the centre of the band covered by the S11
+/// limits, and the target is the port impedance of the sweep. For that load, every enabled
+/// topology of synthesizeMatch() is designed at the centre frequency (L-section ladders,
+/// Pi / Tee / tapped networks, quarter-wave transformers with equal-ratio, binomial and
+/// Chebyshev weighting, single and double stubs) and then optimized with optimizeMatch().
+/// Variants of one topology (loaded Q, weighting, start-reactance match) are reduced to the
+/// best one. The result is ranked: topologies that meet every limit come first, the ones
+/// with fewer components before those with more, then the larger worst margin; topologies
+/// that do not meet the limits follow, ordered by their worst margin.
+/// @throws std::invalid_argument If the view is not the terminated S11 view, no S11 limit lies
+/// inside the sweep, the network contains measured blocks, or the load is not usable.
+TopologyExploration exploreTopologies(const Document& document, const TopologyOptions& options,
+                                      const ExplorationProgress& progress = {});
+
 }
