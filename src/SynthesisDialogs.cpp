@@ -5,6 +5,7 @@
 #include "SmithChartWidget.h"
 #include "Synthesis.h"
 
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -13,11 +14,14 @@
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QMessageBox>
 #include <QPlainTextEdit>
+#include <QProgressDialog>
 #include <QPushButton>
 #include <QSpinBox>
 #include <QVBoxLayout>
 
+#include <algorithm>
 #include <functional>
 
 namespace {
@@ -324,4 +328,130 @@ std::optional<rf::Document> filterWizard(QWidget* parent, const rf::Document& do
         s.shuntFirst = orientation->currentIndex() == 0;
         return rf::synthesizeFilter(s);
     });
+}
+std::optional<rf::Document> optimizationWizard(QWidget* parent, const rf::Document& document,
+                                               const rf::Sweep& sweep, bool terminated)
+{
+    QDialog dialog(parent);
+    dialog.setObjectName("optimizationWizard");
+    dialog.setWindowTitle("Optimization");
+    auto* layout = new QVBoxLayout(&dialog);
+    auto* intro = new QLabel(QString("Adjusts the component values of the current network so that the "
+        "%1 limit(s) defined in Markers / limits are met over %2 - %3 MHz (%4). The topology, "
+        "measured blocks and the start/goal impedances are not changed.")
+        .arg(document.responseLimits.size()).arg(sweep.startMHz, 0, 'g', 9).arg(sweep.stopMHz, 0, 'g', 9)
+        .arg(terminated ? "terminated S11 view; limits on other traces are ignored"
+                        : "two-port view"));
+    intro->setWordWrap(true);
+    layout->addWidget(intro);
+
+    auto* form = new QFormLayout;
+    layout->addLayout(form);
+    auto* effort = choices(form, "Search effort", "optimizeEffort",
+                           {"Quick (3 000 evaluations)", "Normal (15 000)", "Thorough (60 000)"});
+    effort->setCurrentIndex(1);
+    auto* range = choices(form, "Value range", "optimizeRange",
+                          {"Narrow: 1/3 to 3 times the current value",
+                           "Medium: 1/10 to 10 times",
+                           "Wide: 1/100 to 100 times"});
+    range->setCurrentIndex(1);
+    auto* margin = new QDoubleSpinBox;
+    margin->setObjectName("optimizeMargin");
+    margin->setDecimals(std::max(document.decimalPlaces, 2));
+    margin->setRange(0, 20);
+    margin->setSingleStep(0.25);
+    margin->setValue(0.25);
+    margin->setSuffix(" dB");
+    margin->setToolTip("The search aims to beat every limit by this much, so the result "
+                       "does not sit exactly on a limit line.");
+    form->addRow("Safety margin", margin);
+    auto* lengths = new QCheckBox("Vary line, stub and microstrip lengths");
+    lengths->setObjectName("optimizeLengths");
+    lengths->setChecked(true);
+    auto* impedances = new QCheckBox("Vary line impedances (microstrip: strip width)");
+    impedances->setObjectName("optimizeImpedances");
+    impedances->setChecked(true);
+    auto* resistors = new QCheckBox("Vary resistances (lossy; RLC blocks include R)");
+    resistors->setObjectName("optimizeResistors");
+    layout->addWidget(lengths);
+    layout->addWidget(impedances);
+    layout->addWidget(resistors);
+    auto* note = new QLabel("The result is applied only if you accept it, and can be undone. "
+                            "Limits that cannot be met with this topology are reported.");
+    note->setWordWrap(true);
+    layout->addWidget(note);
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+    buttons->button(QDialogButtonBox::Ok)->setText("Optimize");
+    buttons->button(QDialogButtonBox::Ok)->setDefault(true);
+    layout->addWidget(buttons);
+    QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    if (dialog.exec() != QDialog::Accepted) return std::nullopt;
+
+    rf::OptimizationSettings settings;
+    settings.sweep = sweep;
+    settings.terminated = terminated;
+    constexpr int budgets[] = {3000, 15000, 60000};
+    constexpr double ranges[] = {3, 10, 100};
+    settings.maxEvaluations = budgets[std::clamp(effort->currentIndex(), 0, 2)];
+    settings.rangeFactor = ranges[std::clamp(range->currentIndex(), 0, 2)];
+    settings.marginDb = margin->value();
+    settings.lineLengths = lengths->isChecked();
+    settings.lineImpedances = impedances->isChecked();
+    settings.resistors = resistors->isChecked();
+
+    try {
+        QProgressDialog progress("Optimizing the network...", "Stop", 0, settings.maxEvaluations, parent);
+        progress.setObjectName("optimizeProgress");
+        progress.setWindowTitle("Optimization");
+        progress.setWindowModality(Qt::WindowModal);
+        progress.setMinimumDuration(0);
+        progress.setAutoClose(false);
+        progress.setAutoReset(false);
+        progress.setValue(0);
+        const auto result = rf::optimizeMatch(document, settings, [&](int evaluations, double cost) {
+            progress.setLabelText(QString("Optimizing the network...\nEvaluations: %1   Best cost: %2")
+                                      .arg(evaluations).arg(cost, 0, 'g', 4));
+            progress.setValue(std::min(evaluations, settings.maxEvaluations));  // also processes events
+            return !progress.wasCanceled();
+        });
+        progress.close();
+
+        const auto margins = [&] {
+            return QString("Worst margin: %1 dB (limit \"%2\" at %3 MHz); before: %4 dB.")
+                .arg(result.finalWorstMarginDb, 0, 'f', 2)
+                .arg(QString::fromStdString(result.finalWorstLimit))
+                .arg(result.finalWorstFrequencyMHz, 0, 'g', 9)
+                .arg(result.initialWorstMarginDb, 0, 'f', 2);
+        };
+        if (!result.improved) {
+            QMessageBox::information(parent, "Optimization",
+                QString("No better network was found, so the network is unchanged.\n\n%1\n\n"
+                        "Try a wider value range, more effort, or a topology with more elements.")
+                    .arg(margins()));
+            return std::nullopt;
+        }
+        QString text = result.allLimitsMet
+            ? QString("All %1 limit(s) are met.").arg(result.limitsEvaluated)
+            : QString("The limits could not all be met with this network; this is the best result found. "
+                      "A topology with more elements, or a wider value range, may be needed.");
+        if (result.cancelled) text += "\nThe search was stopped early.";
+        text += "\n\n" + margins() + "\n\nApply the optimized values?";
+        auto next = document;
+        next.components = result.components;
+        QString details;
+        for (std::size_t i = 0; i < next.components.size(); ++i)
+            details += QString("%1. %2: %3\n").arg(i + 1)
+                .arg(QString::fromStdString(rf::connectionName(next.components[i].connection)),
+                     componentDescription(next.components[i]));
+        QMessageBox box(result.allLimitsMet ? QMessageBox::Question : QMessageBox::Warning,
+                        "Optimization", text, QMessageBox::Apply | QMessageBox::Discard, parent);
+        box.setDefaultButton(QMessageBox::Apply);
+        box.setDetailedText(details);
+        if (box.exec() != QMessageBox::Apply) return std::nullopt;
+        return next;
+    } catch (const std::exception& e) {
+        QMessageBox::warning(parent, "Cannot optimize", e.what());
+        return std::nullopt;
+    }
 }
