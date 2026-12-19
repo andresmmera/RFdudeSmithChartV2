@@ -54,6 +54,10 @@ signals:
     void markersChanged(const std::vector<rf::ResponseMarker>& markers);
     void limitsChanged(const std::vector<rf::ResponseLimit>& limits);
     void memoriesOnPlotChanged(bool shown);
+    /// @brief The user pressed "Optimization": adjust the network to meet the limits.
+    /// @param sweep Sweep currently shown in the plot (frequencies at which the limits are checked).
+    /// @param terminated True when the terminated S11 view is shown, false for two-port traces.
+    void optimizationRequested(const rf::Sweep& sweep, bool terminated);
 
 private:
     void updateMemoryControls();
@@ -101,6 +105,7 @@ private:
     QLabel* memoryNote_;
     int lastMemoryCount_ = 0;
     MarkersLimitsDialog* annotations_ = nullptr;
+    QPushButton* optimizeButton_ = nullptr;  ///< Shown only while the document has limits.
     /// S11 samples of the memories currently drawn, keyed by MemorizedNetwork::colorIndex.
     std::vector<std::pair<int, std::vector<rf::ResponseSample>>> memorySamples_;
     QLabel* status_;
