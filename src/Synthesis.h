@@ -1,6 +1,11 @@
 #pragma once
 
+#include "FrequencyResponse.h"
 #include "RfModel.h"
+
+#include <functional>
+#include <string>
+#include <vector>
 
 namespace rf {
 
@@ -83,5 +88,49 @@ struct FilterSpecification
 };
 
 Document synthesizeFilter(const FilterSpecification& specification);
+
+
+/// @brief Options of optimizeMatch().
+struct OptimizationSettings
+{
+    Sweep sweep;                  ///< Frequencies at which the limits are checked.
+    bool terminated = true;       ///< True: S11 of the terminated network. False: two-port S-parameters.
+    int maxEvaluations = 15000;   ///< Budget of cost-function evaluations.
+    double rangeFactor = 10;      ///< A value may move between initial / factor and initial * factor.
+    double marginDb = 0.25;       ///< Extra margin beyond each limit that the search aims for.
+    bool resistors = false;       ///< Also vary resistances (lossy; off by default).
+    bool lineImpedances = true;   ///< Vary line / coax impedance and microstrip width.
+    bool lineLengths = true;      ///< Vary line, stub and microstrip lengths.
+    unsigned seed = 1;            ///< Seed of the random restarts; the search is deterministic.
+};
+
+struct OptimizationResult
+{
+    std::vector<Component> components;  ///< Optimized network (the original one if nothing better was found).
+    bool improved = false;              ///< False when the original network was kept.
+    bool allLimitsMet = false;          ///< Every evaluated limit passes on the full sweep.
+    bool cancelled = false;
+    int parameters = 0;                 ///< Number of component values that were varied.
+    int evaluations = 0;
+    int limitsEvaluated = 0;
+    double initialWorstMarginDb = 0;    ///< Smallest margin over all evaluated limits before ...
+    double finalWorstMarginDb = 0;      ///< ... and after the optimization (negative = violation).
+    double finalWorstFrequencyMHz = 0;
+    std::string finalWorstLimit;        ///< Name of the limit with the smallest margin.
+};
+
+/// @brief Progress callback: number of evaluations so far and the best cost found.
+/// Return false to stop the search; the best network found so far is still returned.
+using OptimizationProgress = std::function<bool(int evaluations, double bestCost)>;
+
+/// @brief Adjusts the component values of @p document so that its response limits are met.
+/// @details Minimizes the squared dB violation of Document::responseLimits (plus
+/// OptimizationSettings::marginDb) over the sweep, using Nelder-Mead in a normalized,
+/// bounded parameter space with deterministic random restarts. The topology and the
+/// component kinds are kept; measured blocks are never changed.
+/// @throws std::invalid_argument If no limit applies to the selected view or no component
+/// has a value to vary.
+OptimizationResult optimizeMatch(const Document& document, const OptimizationSettings& settings,
+                                 const OptimizationProgress& progress = {});
 
 }

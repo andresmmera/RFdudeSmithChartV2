@@ -1,6 +1,9 @@
 #include "Synthesis.h"
+#include "Touchstone.h"
 
 #include <algorithm>
+#include <limits>
+#include <random>
 #include <cmath>
 #include <cstdio>
 #include <numbers>
@@ -674,4 +677,395 @@ Document synthesizeFilter(const FilterSpecification& s)
     finish(document);
     return document;
 }
+
+// ---------------------------------------------------------------------------------------------
+// Optimization of a given network against the response limits.
+// ---------------------------------------------------------------------------------------------
+namespace {
+
+/// One adjustable component value, mapped to the unit interval [0, 1] for the search.
+struct Parameter
+{
+    std::size_t component;
+    double Component::* field;
+    double low;
+    double high;
+    bool logarithmic;
+
+    double value(double u) const
+    {
+        u = std::clamp(u, 0.0, 1.0);
+        return logarithmic ? low * std::pow(high / low, u) : low + (high - low) * u;
+    }
+    double unit(double v) const
+    {
+        const double u = logarithmic ? std::log(v / low) / std::log(high / low)
+                                     : (v - low) / (high - low);
+        return std::clamp(u, 0.0, 1.0);
+    }
+};
+
+void addParameter(std::vector<Parameter>& list, std::size_t component, double Component::* field,
+                  double initial, double low, double high, bool logarithmic)
+{
+    // The initial value is always inside the range, so the search starts from the user's network.
+    low = std::min(low, initial);
+    high = std::max(high, initial);
+    if (!(low > 0 || !logarithmic) || !(high > low) || !std::isfinite(low) || !std::isfinite(high))
+        return;
+    list.push_back({component, field, low, high, logarithmic});
+}
+
+std::vector<Parameter> collectParameters(const std::vector<Component>& components,
+                                         const OptimizationSettings& s)
+{
+    std::vector<Parameter> list;
+    const double factor = std::max(s.rangeFactor, 1.01);
+    const double impedanceFactor = std::sqrt(factor);
+    for (std::size_t i = 0; i < components.size(); ++i) {
+        const auto& c = components[i];
+        const auto logRange = [&](double Component::* field, double f) {
+            const double v = c.*field;
+            addParameter(list, i, field, v, v / f, v * f, true);
+        };
+        switch (c.kind) {
+        case Kind::Resistor:
+            if (s.resistors) logRange(&Component::resistance, factor);
+            break;
+        case Kind::Capacitor: logRange(&Component::capacitancePf, factor); break;
+        case Kind::Inductor: logRange(&Component::inductanceNh, factor); break;
+        case Kind::SeriesRlc:
+        case Kind::ParallelRlc:
+            if (s.resistors) logRange(&Component::resistance, factor);
+            logRange(&Component::inductanceNh, factor);
+            logRange(&Component::capacitancePf, factor);
+            break;
+        case Kind::Transformer: logRange(&Component::turnsRatio, factor); break;
+        case Kind::Line:
+        case Kind::Coax:
+        case Kind::Microstrip: {
+            if (s.lineImpedances) {
+                if (c.kind == Kind::Microstrip) {
+                    const double h = c.substrateHeightMm;
+                    addParameter(list, i, &Component::stripWidthMm, c.stripWidthMm,
+                                 std::max(c.stripWidthMm / factor, 0.011 * h),
+                                 std::min(c.stripWidthMm * factor, 99 * h), true);
+                } else {
+                    logRange(&Component::lineOhms, impedanceFactor);
+                }
+            }
+            if (s.lineLengths) {
+                const bool physical = c.kind != Kind::Line && c.lengthMode == LengthMode::Physical;
+                const double degrees = lineParameters(c).lengthDegrees;
+                const double highDegrees = std::min(36000.0, std::max(180.0, 2 * degrees));
+                if (!physical) {
+                    addParameter(list, i, &Component::lengthDegrees, c.lengthDegrees,
+                                 0.1, highDegrees, false);
+                } else {
+                    // Same electrical range, expressed in millimetres.
+                    const double mmPerDegree = degrees > 1e-9 ? c.physicalLengthMm / degrees : 0;
+                    const double high = mmPerDegree > 0 ? mmPerDegree * highDegrees
+                                                        : std::max(10.0, 3 * c.physicalLengthMm);
+                    addParameter(list, i, &Component::physicalLengthMm, c.physicalLengthMm,
+                                 high * 1e-3, high, false);
+                }
+            }
+            break;
+        }
+        case Kind::Measured: break;  // Measured data cannot be tuned.
+        }
+    }
+    return list;
+}
+
+/// Frequencies of a sweep, generated exactly like frequencyResponse() does.
+std::vector<double> sweepFrequencies(const Sweep& sweep)
+{
+    if (sweep.stopMHz == sweep.startMHz) return {sweep.startMHz};  // single measured frequency
+    validate(sweep);
+    std::vector<double> result;
+    result.reserve(static_cast<std::size_t>(sweep.points));
+    for (int i = 0; i < sweep.points; ++i) {
+        const double fraction = static_cast<double>(i) / (sweep.points - 1);
+        result.push_back(i == 0 ? sweep.startMHz : i == sweep.points - 1 ? sweep.stopMHz
+            : sweep.logarithmic
+                ? std::exp(std::lerp(std::log(sweep.startMHz), std::log(sweep.stopMHz), fraction))
+                : std::lerp(sweep.startMHz, sweep.stopMHz, fraction));
+    }
+    return result;
+}
+
+SParameters responseAt(const Document& document, double frequencyMHz, const OptimizationSettings& s)
+{
+    if (s.terminated)
+        return {inputReflection(document, frequencyMHz, s.sweep.portOhms), 0, 0, 0};
+    return sParameters(document.components, frequencyMHz, s.sweep.portOhms);
+}
+
+/// Smallest margin over all limits that apply to the view, checked on the full sweep.
+struct Margin
+{
+    int limits = 0;
+    double worstDb = std::numeric_limits<double>::infinity();
+    double frequencyMHz = 0;
+    std::string name;
+};
+
+Margin worstMargin(const Document& document, const OptimizationSettings& s)
+{
+    Margin result;
+    std::vector<ResponseSample> samples;
+    for (const double f : sweepFrequencies(s.sweep))
+        samples.push_back({f, responseAt(document, f, s)});
+    for (const auto& limit : document.responseLimits) {
+        const auto check = checkLimit(limit, samples, s.terminated);
+        if (!check.evaluated) continue;
+        ++result.limits;
+        if (check.worstMarginDb < result.worstDb) {
+            result.worstDb = check.worstMarginDb;
+            result.frequencyMHz = check.worstFrequencyMHz;
+            result.name = limit.name;
+        }
+    }
+    return result;
+}
+
+/// Cost function and the Nelder-Mead search with restarts.
+class Search
+{
+public:
+    Search(std::size_t dimensions, std::function<double(const std::vector<double>&)> cost,
+           int budget, const OptimizationProgress& progress, unsigned seed)
+        : n_(dimensions), cost_(std::move(cost)), budget_(budget), progress_(progress), random_(seed)
+    {}
+
+    bool finished() const { return cancelled_ || count_ >= budget_ || bestCost_ <= 0; }
+    bool cancelled() const { return cancelled_; }
+    int evaluations() const { return count_; }
+    double bestCost() const { return bestCost_; }
+    const std::vector<double>& best() const { return best_; }
+
+    double evaluate(std::vector<double>& u)
+    {
+        for (auto& x : u) x = std::clamp(x, 0.0, 1.0);
+        const double f = cost_(u);
+        ++count_;
+        if (f < bestCost_) {
+            bestCost_ = f;
+            best_ = u;
+        }
+        if (progress_ && count_ % 25 == 0 && !progress_(count_, bestCost_)) cancelled_ = true;
+        return f;
+    }
+
+    void run(std::vector<double> start)
+    {
+        // Initial point, then restarts: alternately around the best point and uniformly random.
+        double step = 0.1;
+        nelderMead(std::move(start), step);
+        for (int round = 1; !finished(); ++round) {
+            std::vector<double> next = best_;
+            if (round % 3 == 0) {
+                std::uniform_real_distribution<double> uniform(0, 1);
+                for (auto& x : next) x = uniform(random_);
+                step = 0.2;
+            } else {
+                std::normal_distribution<double> noise(0, 0.05 * (1 + round % 4));
+                for (auto& x : next) x += noise(random_);
+                step = 0.05 * (1 + round % 3);
+            }
+            nelderMead(std::move(next), step);
+        }
+    }
+
+private:
+    struct Vertex
+    {
+        std::vector<double> x;
+        double f;
+    };
+
+    void nelderMead(std::vector<double> start, double step)
+    {
+        std::vector<Vertex> simplex;
+        simplex.reserve(n_ + 1);
+        simplex.push_back({std::move(start), 0});
+        simplex[0].f = evaluate(simplex[0].x);
+        for (std::size_t i = 0; i < n_ && !finished(); ++i) {
+            auto x = simplex[0].x;
+            x[i] += x[i] + step <= 1 ? step : -step;
+            const double f = evaluate(x);
+            simplex.push_back({std::move(x), f});
+        }
+        while (!finished() && simplex.size() == n_ + 1) {
+            std::sort(simplex.begin(), simplex.end(),
+                      [](const Vertex& a, const Vertex& b) { return a.f < b.f; });
+            double size = 0;
+            for (std::size_t i = 1; i < simplex.size(); ++i)
+                for (std::size_t k = 0; k < n_; ++k)
+                    size = std::max(size, std::abs(simplex[i].x[k] - simplex[0].x[k]));
+            if (size < 1e-6 || simplex.back().f - simplex.front().f < 1e-12) return;
+
+            std::vector<double> centroid(n_, 0.0);
+            for (std::size_t i = 0; i < n_; ++i)
+                for (std::size_t k = 0; k < n_; ++k) centroid[k] += simplex[i].x[k] / n_;
+            auto& worst = simplex.back();
+            const auto along = [&](double t) {
+                std::vector<double> x(n_);
+                for (std::size_t k = 0; k < n_; ++k) x[k] = centroid[k] + t * (worst.x[k] - centroid[k]);
+                return x;
+            };
+            auto reflected = along(-1);
+            const double fr = evaluate(reflected);
+            if (fr < simplex.front().f) {
+                auto expanded = along(-2);
+                const double fe = evaluate(expanded);
+                worst = fe < fr ? Vertex{std::move(expanded), fe} : Vertex{std::move(reflected), fr};
+            } else if (fr < simplex[n_ - 1].f) {
+                worst = {std::move(reflected), fr};
+            } else {
+                const bool outside = fr < worst.f;
+                auto contracted = along(outside ? -0.5 : 0.5);
+                const double fc = evaluate(contracted);
+                if (fc < (outside ? fr : worst.f)) {
+                    worst = {std::move(contracted), fc};
+                } else {  // shrink towards the best vertex
+                    for (std::size_t i = 1; i < simplex.size() && !finished(); ++i) {
+                        for (std::size_t k = 0; k < n_; ++k)
+                            simplex[i].x[k] = simplex[0].x[k] + 0.5 * (simplex[i].x[k] - simplex[0].x[k]);
+                        simplex[i].f = evaluate(simplex[i].x);
+                    }
+                }
+            }
+        }
+    }
+
+    std::size_t n_;
+    std::function<double(const std::vector<double>&)> cost_;
+    int budget_;
+    const OptimizationProgress& progress_;
+    std::mt19937 random_;
+    int count_ = 0;
+    bool cancelled_ = false;
+    double bestCost_ = std::numeric_limits<double>::infinity();
+    std::vector<double> best_;
+};
+}
+
+OptimizationResult optimizeMatch(const Document& document, const OptimizationSettings& settings,
+                                 const OptimizationProgress& progress)
+{
+    if (settings.maxEvaluations < 10)
+        throw std::invalid_argument("The evaluation budget must be at least 10.");
+    if (!std::isfinite(settings.marginDb) || settings.marginDb < 0 || settings.marginDb > 20)
+        throw std::invalid_argument("The safety margin must be between 0 and 20 dB.");
+    validate(document);
+
+    OptimizationResult result;
+    result.components = document.components;
+    const Margin before = worstMargin(document, settings);
+    if (before.limits == 0)
+        throw std::invalid_argument(settings.terminated
+            ? "No limit applies to the terminated view: only S11 limits inside the sweep are used."
+            : "No limit lies inside the sweep range.");
+    result.limitsEvaluated = before.limits;
+    result.initialWorstMarginDb = result.finalWorstMarginDb = before.worstDb;
+    result.finalWorstFrequencyMHz = before.frequencyMHz;
+    result.finalWorstLimit = before.name;
+
+    const auto parameters = collectParameters(document.components, settings);
+    if (parameters.empty())
+        throw std::invalid_argument("No component value can be varied with the selected options.");
+    result.parameters = static_cast<int>(parameters.size());
+
+    // Frequencies that matter: those inside an evaluated limit, thinned to a fixed count.
+    struct Target { const ResponseLimit* limit; std::vector<std::size_t> points; };
+    std::vector<double> frequencies;
+    std::vector<Target> targets;
+    {
+        std::vector<double> all;
+        for (const double f : sweepFrequencies(settings.sweep)) {
+            const bool used = std::any_of(document.responseLimits.begin(), document.responseLimits.end(),
+                [&](const ResponseLimit& l) {
+                    return (!settings.terminated || l.trace == LimitTrace::S11)
+                           && f >= l.startMHz && f <= l.stopMHz;
+                });
+            if (used) all.push_back(f);
+        }
+        constexpr std::size_t maxFrequencies = 200;
+        for (std::size_t i = 0; i < all.size(); ++i) {
+            const std::size_t last = std::min(all.size(), maxFrequencies) - 1;
+            if (all.size() <= maxFrequencies) frequencies.push_back(all[i]);
+            else if (i <= last) frequencies.push_back(all[i * (all.size() - 1) / last]);
+        }
+        for (const auto& limit : document.responseLimits) {
+            if (settings.terminated && limit.trace != LimitTrace::S11) continue;
+            Target target{&limit, {}};
+            for (std::size_t i = 0; i < frequencies.size(); ++i)
+                if (frequencies[i] >= limit.startMHz && frequencies[i] <= limit.stopMHz)
+                    target.points.push_back(i);
+            if (!target.points.empty()) targets.push_back(std::move(target));
+        }
+    }
+
+    Document candidate = document;
+    const auto apply = [&](const std::vector<double>& u) {
+        for (std::size_t i = 0; i < parameters.size(); ++i)
+            candidate.components[parameters[i].component].*(parameters[i].field) = parameters[i].value(u[i]);
+    };
+    // Squared dB violation (including the safety margin), averaged per limit so that every
+    // limit weighs the same regardless of how many sweep points it covers.
+    const auto cost = [&](const std::vector<double>& u) {
+        constexpr double invalid = 1e9;
+        try {
+            apply(u);
+            std::vector<SParameters> responses;
+            responses.reserve(frequencies.size());
+            for (const double f : frequencies) responses.push_back(responseAt(candidate, f, settings));
+            double total = 0;
+            for (const auto& target : targets) {
+                double sum = 0;
+                for (const std::size_t i : target.points) {
+                    const double level = limitTraceDb(responses[i], target.limit->trace);
+                    const double margin = target.limit->type == LimitType::Maximum
+                        ? target.limit->levelDb - level : level - target.limit->levelDb;
+                    const double shortfall = settings.marginDb - margin;
+                    if (shortfall > 0) sum += shortfall * shortfall;
+                }
+                total += sum / static_cast<double>(target.points.size());
+            }
+            return total;
+        } catch (const std::exception&) {
+            return invalid;  // e.g. an indeterminate resonance or a value outside a model's range
+        }
+    };
+
+    std::vector<double> start(parameters.size());
+    for (std::size_t i = 0; i < parameters.size(); ++i)
+        start[i] = parameters[i].unit(document.components[parameters[i].component].*(parameters[i].field));
+    Search search(parameters.size(), cost, settings.maxEvaluations, progress, settings.seed);
+    search.run(std::move(start));
+    result.evaluations = search.evaluations();
+    result.cancelled = search.cancelled();
+
+    if (search.best().empty()) return result;
+    apply(search.best());
+    const Margin after = worstMargin(candidate, settings);
+    result.finalWorstMarginDb = after.worstDb;
+    result.finalWorstFrequencyMHz = after.frequencyMHz;
+    result.finalWorstLimit = after.name;
+    // Keep the original network unless the full-sweep check really is better.
+    if (after.worstDb > before.worstDb + 1e-9) {
+        result.components = candidate.components;
+        result.improved = true;
+        result.allLimitsMet = after.worstDb >= 0;
+    } else {
+        result.finalWorstMarginDb = before.worstDb;
+        result.finalWorstFrequencyMHz = before.frequencyMHz;
+        result.finalWorstLimit = before.name;
+        result.allLimitsMet = before.worstDb >= 0;
+    }
+    return result;
+}
+
 }
