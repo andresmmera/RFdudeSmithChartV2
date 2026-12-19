@@ -732,6 +732,16 @@ void MainWindow::ensureFrequencyResponse()
                 [this](const std::vector<rf::ResponseLimit>& limits) {
                     change([limits](rf::Document& d) { d.responseLimits = limits; });
                 });
+        connect(response_, &FrequencyResponseDialog::optimizationRequested, this,
+                [this](const rf::Sweep& sweep, bool terminated) {
+                    const auto value = optimizationWizard(this, document_, sweep, terminated);
+                    if (value) change([&](rf::Document& d) {
+                        // The network may have a different number of components, so the
+                        // selection comes with it.
+                        d.components = value->components;
+                        d.selected = value->selected;
+                    });
+                });
         connect(response_, &FrequencyResponseDialog::memoryVisibilityChanged, this,
                 [this](int index, bool visible) {
                     change([=](rf::Document& d) {
