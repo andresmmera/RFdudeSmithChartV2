@@ -65,6 +65,11 @@ struct MatchSpecification
     HalfBands halves = HalfBands::LpLp;  ///< Band of each half; used only by Pi and Tee.
     TapElement tap = TapElement::Capacitor;  ///< Tapped element; used only by Tapped.
     double tapInductanceNh = 10;  ///< Series tap inductor in nH; used only by DoubleTapped.
+    /// Mixed ladders: one entry per section, counted from the start (load) side; true makes that
+    /// section high-pass, false low-pass. Empty (the default) makes every section of the ladder
+    /// low-pass or high-pass according to @ref type. Used only by LowPass and HighPass, where the
+    /// size must equal @ref sections.
+    std::vector<bool> highPassSections;
     SectionWeighting weighting = SectionWeighting::EqualRatio;  ///< Used only by QuarterWave with several sections.
     double maxReflection = 0.05;  ///< Chebyshev ripple |Gamma|max; used only with Chebyshev weighting.
     Complex startOhms = {5, 0};
@@ -142,6 +147,7 @@ struct TopologyOptions
     OptimizationSettings optimization;
     int maxSections = 3;             ///< Largest number of sections of ladders and quarter-wave transformers.
     bool lumpedLadders = true;       ///< Low-pass and high-pass L-section ladders.
+    bool mixedLadders = true;        ///< Ladders mixing low-pass and high-pass L-sections (2 to 4 sections).
     bool resonantNetworks = true;    ///< Pi, Tee and tapped-C / tapped-L networks.
     bool transmissionLines = true;   ///< Quarter-wave transformers and single / double stubs.
     bool includeCurrent = true;      ///< Also optimize the network that is in the document.

@@ -494,6 +494,10 @@ Document synthesizeMatch(const MatchSpecification& s)
         throw std::invalid_argument("Unknown matching topology.");
     if (usesSections(s.type) && (s.sections < 1 || s.sections > 10))
         throw std::invalid_argument("MatchMe requires between 1 and 10 sections.");
+    if (!s.highPassSections.empty()
+        && ((s.type != MatchType::LowPass && s.type != MatchType::HighPass)
+            || s.highPassSections.size() != static_cast<std::size_t>(s.sections)))
+        throw std::invalid_argument("A mixed ladder needs one band per section of a lumped ladder.");
     Document document;
     document.startOhms = s.startOhms;
     document.goalOhms = s.goalOhms;
@@ -503,7 +507,8 @@ Document synthesizeMatch(const MatchSpecification& s)
     if (s.startOhms.real() <= 0)
         throw std::invalid_argument("MatchMe requires positive starting resistance; an ideal short or purely reactive impedance cannot be losslessly matched to positive resistance.");
     document.title = std::string("MatchMe: ")
-                     + (s.type == MatchType::LowPass ? "lumped low-pass"
+                     + (!s.highPassSections.empty() ? "lumped mixed low-pass / high-pass"
+                        : s.type == MatchType::LowPass ? "lumped low-pass"
                         : s.type == MatchType::HighPass ? "lumped high-pass"
                         : s.type == MatchType::QuarterWave ? "quarter-wave transformer"
                         : s.type == MatchType::Pi ? "pi network"
@@ -586,7 +591,12 @@ Document synthesizeMatch(const MatchSpecification& s)
                 c.lineOhms = weighted ? weightedZ[i] : std::sqrt(r1) * std::sqrt(r2);
                 ladder.push_back(c);
             } else {
-                const bool lowPass = s.type == MatchType::LowPass;
+                // Mixed ladders list the sections from the start side, which is the generation
+                // order unless the ladder is reversed below.
+                const std::size_t position = startR > s.goalOhms.real()
+                    ? static_cast<std::size_t>(s.sections - 1 - i) : static_cast<std::size_t>(i);
+                const bool lowPass = s.highPassSections.empty() ? s.type == MatchType::LowPass
+                                                                : !s.highPassSections[position];
                 auto series = defaultComponent(lowPass ? Kind::Inductor : Kind::Capacitor,
                                                s.frequencyMHz, s.referenceOhms);
                 auto shunt = defaultComponent(lowPass ? Kind::Capacitor : Kind::Inductor,
@@ -1119,6 +1129,25 @@ std::vector<Candidate> commonCandidates(const MatchSpecification& base, const To
             spec.type = MatchType::HighPass;
             add("Lumped high-pass, " + sections(n), "hp" + std::to_string(n), spec);
         }
+    }
+    if (o.mixedLadders) {
+        // Every pattern except all low-pass and all high-pass, listed from the load side.
+        constexpr int mostMixedSections = 4;
+        for (int n = 2; n <= std::min(most, mostMixedSections); ++n)
+            for (unsigned pattern = 1; pattern + 1 < (1u << n); ++pattern) {
+                auto spec = base;
+                spec.type = MatchType::LowPass;
+                spec.sections = n;
+                spec.highPassSections.assign(static_cast<std::size_t>(n), false);
+                std::string label;
+                for (int k = 0; k < n; ++k) {
+                    const bool high = (pattern >> k) & 1u;
+                    spec.highPassSections[static_cast<std::size_t>(k)] = high;
+                    label += std::string(k ? "-" : "") + (high ? "HP" : "LP");
+                }
+                const std::string name = "Lumped mixed " + label + " ladder, " + sections(n);
+                add(name, "mix" + label, spec);
+            }
     }
     if (o.resonantNetworks) {
         constexpr std::array<std::pair<HalfBands, const char*>, 4> halves{{

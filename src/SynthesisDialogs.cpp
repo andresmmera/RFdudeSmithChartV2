@@ -550,8 +550,8 @@ OptimizationOutcome optimizationWizard(QWidget* parent, const rf::Document& docu
     dialog.setWindowTitle("Optimization");
     auto* layout = new QVBoxLayout(&dialog);
     auto* intro = new QLabel(QString("Adjusts the component values of the current network so that the "
-        "%1 limit(s) defined in Markers / limits are met over %2 - %3 MHz (%4). By default the "
-        "topology, measured blocks and the start/goal impedances are kept.")
+        "%1 limit(s) defined in Markers / limits are met over %2 - %3 MHz (%4). Unless other "
+        "topologies are tried, the topology, measured blocks and the start/goal impedances are kept.")
         .arg(document.responseLimits.size()).arg(sweep.startMHz, 0, 'g', 9).arg(sweep.stopMHz, 0, 'g', 9)
         .arg(terminated ? "terminated S11 view; limits on other traces are ignored"
                         : "two-port view"));
@@ -601,17 +601,22 @@ OptimizationOutcome optimizationWizard(QWidget* parent, const rf::Document& docu
         : "Designs L-section, Pi, Tee, tapped, quarter-wave and stub matching networks for the load "
           "at the centre of the limit band, optimizes each one and ranks them. Each topology gets a "
           "third of the search effort.");
+    explore->setChecked(canExplore);  // on by default whenever it is available
     layout->addWidget(explore);
     auto* topologies = new QGroupBox("Topologies to try");
     topologies->setObjectName("optimizeTopologies");
     auto* topologyLayout = new QVBoxLayout(topologies);
     auto* ladders = new QCheckBox("Lumped L-section ladders (low-pass and high-pass)");
     ladders->setObjectName("optimizeLadders");
+    auto* mixed = new QCheckBox("Mixed low-pass / high-pass L-section ladders (2 to 4 sections)");
+    mixed->setObjectName("optimizeMixed");
+    mixed->setToolTip("Ladders whose sections are not all low-pass or all high-pass, for example "
+                      "LP-HP. The pattern in the result list starts at the load.");
     auto* resonant = new QCheckBox("Pi, Tee and tapped-resonator networks");
     resonant->setObjectName("optimizeResonant");
     auto* lines = new QCheckBox("Transmission lines: quarter-wave transformers and stubs");
     lines->setObjectName("optimizeLines");
-    for (auto* box : {ladders, resonant, lines}) {
+    for (auto* box : {ladders, mixed, resonant, lines}) {
         box->setChecked(true);
         topologyLayout->addWidget(box);
     }
@@ -624,7 +629,7 @@ OptimizationOutcome optimizationWizard(QWidget* parent, const rf::Document& docu
     sectionRow->addWidget(maxSections);
     sectionRow->addStretch(1);
     topologyLayout->addLayout(sectionRow);
-    topologies->setEnabled(false);
+    topologies->setEnabled(explore->isChecked());
     layout->addWidget(topologies);
     QObject::connect(explore, &QCheckBox::toggled, topologies, &QWidget::setEnabled);
 
@@ -641,9 +646,10 @@ OptimizationOutcome optimizationWizard(QWidget* parent, const rf::Document& docu
     // Exploring needs at least one family of topologies (the current network is always tried).
     const auto updateOk = [=] {
         buttons->button(QDialogButtonBox::Ok)->setEnabled(
-            !explore->isChecked() || ladders->isChecked() || resonant->isChecked() || lines->isChecked());
+            !explore->isChecked() || ladders->isChecked() || mixed->isChecked() || resonant->isChecked()
+            || lines->isChecked());
     };
-    for (auto* box : {explore, ladders, resonant, lines})
+    for (auto* box : {explore, ladders, mixed, resonant, lines})
         QObject::connect(box, &QCheckBox::toggled, &dialog, updateOk);
     if (dialog.exec() != QDialog::Accepted) return {};
 
@@ -665,6 +671,7 @@ OptimizationOutcome optimizationWizard(QWidget* parent, const rf::Document& docu
         options.optimization.maxEvaluations = std::max(300, settings.maxEvaluations / 3);  // per topology
         options.maxSections = maxSections->value();
         options.lumpedLadders = ladders->isChecked();
+        options.mixedLadders = mixed->isChecked();
         options.resonantNetworks = resonant->isChecked();
         options.transmissionLines = lines->isChecked();
         return runExploration(parent, document, options);
