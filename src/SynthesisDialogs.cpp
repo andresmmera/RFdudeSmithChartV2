@@ -12,6 +12,7 @@
 #include <QDoubleSpinBox>
 #include <QFormLayout>
 #include <QGroupBox>
+#include <QHeaderView>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QMessageBox>
@@ -19,6 +20,7 @@
 #include <QProgressDialog>
 #include <QPushButton>
 #include <QSpinBox>
+#include <QTableWidget>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -329,6 +331,143 @@ std::optional<rf::Document> filterWizard(QWidget* parent, const rf::Document& do
         return rf::synthesizeFilter(s);
     });
 }
+namespace {
+QString networkText(const rf::Document& network)
+{
+    QString text;
+    for (std::size_t i = 0; i < network.components.size(); ++i)
+        text += QString("%1. %2: %3\n").arg(i + 1)
+            .arg(QString::fromStdString(rf::connectionName(network.components[i].connection)),
+                 componentDescription(network.components[i]));
+    return text;
+}
+
+/// Ranked list of the explored topologies; returns the row the user applies.
+std::optional<std::size_t> chooseTopology(QWidget* parent, const rf::Document& document,
+                                          const rf::TopologyExploration& exploration)
+{
+    QDialog dialog(parent);
+    dialog.setObjectName("topologyResults");
+    dialog.setWindowTitle("Matching topologies");
+    dialog.resize(720, 560);
+    auto* layout = new QVBoxLayout(&dialog);
+    const auto met = std::count_if(exploration.results.begin(), exploration.results.end(),
+        [](const rf::TopologyResult& r) { return r.optimization.allLimitsMet; });
+    QString summary = QString("Topologies were designed at %1 MHz (centre of the limit band) and "
+        "optimized against the limits: %2 of %3 meet all of them. Topologies that meet the limits "
+        "come first, with the fewest components first; the others follow by worst margin.")
+        .arg(exploration.centerMHz, 0, 'g', 9).arg(met).arg(exploration.results.size());
+    if (exploration.cancelled) summary += " The search was stopped early.";
+    auto* header = new QLabel(summary);
+    header->setWordWrap(true);
+    layout->addWidget(header);
+    if (!exploration.skipped.empty()) {
+        QStringList lines;
+        for (const auto& line : exploration.skipped) lines << QString::fromStdString(line);
+        auto* skipped = new QLabel(QString("%1 topology(ies) do not apply to this load (hover for the reasons).")
+                                       .arg(exploration.skipped.size()));
+        skipped->setToolTip(lines.join('\n'));
+        layout->addWidget(skipped);
+    }
+
+    auto* table = new QTableWidget(static_cast<int>(exploration.results.size()), 4);
+    table->setObjectName("topologyTable");
+    table->setHorizontalHeaderLabels({"Topology", "Components", "Worst margin (dB)", "Limits"});
+    table->setSelectionBehavior(QAbstractItemView::SelectRows);
+    table->setSelectionMode(QAbstractItemView::SingleSelection);
+    table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    table->verticalHeader()->hide();
+    table->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+    for (int row = 0; row < table->rowCount(); ++row) {
+        const auto& r = exploration.results[static_cast<std::size_t>(row)];
+        table->setItem(row, 0, new QTableWidgetItem(QString::fromStdString(r.name)));
+        table->setItem(row, 1, new QTableWidgetItem(QString::number(r.elements)));
+        table->setItem(row, 2, new QTableWidgetItem(
+            QString::number(r.optimization.finalWorstMarginDb, 'f', 2)));
+        table->setItem(row, 3, new QTableWidgetItem(r.optimization.allLimitsMet ? "met" : "not met"));
+        for (int column = 1; column < 4; ++column)
+            table->item(row, column)->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    }
+    layout->addWidget(table, 1);
+
+    auto* preview = new QPlainTextEdit;
+    preview->setObjectName("topologyPreview");
+    preview->setReadOnly(true);
+    preview->setMinimumHeight(140);
+    layout->addWidget(preview);
+    const auto showSelected = [&] {
+        const int row = table->currentRow();
+        if (row < 0) return;
+        const auto& r = exploration.results[static_cast<std::size_t>(row)];
+        auto network = document;
+        network.components = r.optimization.components;
+        preview->setPlainText(QString("%1\nWorst margin: %2 dB (limit \"%3\" at %4 MHz).\n\n%5")
+            .arg(QString::fromStdString(r.name))
+            .arg(r.optimization.finalWorstMarginDb, 0, 'f', 2)
+            .arg(QString::fromStdString(r.optimization.finalWorstLimit))
+            .arg(r.optimization.finalWorstFrequencyMHz, 0, 'g', 9)
+            .arg(networkText(network)));
+    };
+    QObject::connect(table, &QTableWidget::itemSelectionChanged, table, showSelected);
+    auto* note = new QLabel("Applying replaces the whole network with the selected one. "
+                            "The replacement can be undone.");
+    note->setWordWrap(true);
+    layout->addWidget(note);
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+    buttons->button(QDialogButtonBox::Ok)->setText("Apply selected");
+    layout->addWidget(buttons);
+    QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    QObject::connect(table, &QTableWidget::cellDoubleClicked, &dialog, [&dialog](int, int) { dialog.accept(); });
+    table->selectRow(0);
+    showSelected();
+    if (dialog.exec() != QDialog::Accepted || table->currentRow() < 0) return std::nullopt;
+    return static_cast<std::size_t>(table->currentRow());
+}
+
+std::optional<rf::Document> runExploration(QWidget* parent, const rf::Document& document,
+                                           const rf::TopologyOptions& options)
+{
+    try {
+        QProgressDialog progress("Trying matching topologies...", "Stop", 0, 1000, parent);
+        progress.setObjectName("exploreProgress");
+        progress.setWindowTitle("Optimization");
+        progress.setWindowModality(Qt::WindowModal);
+        progress.setMinimumDuration(0);
+        progress.setAutoClose(false);
+        progress.setAutoReset(false);
+        progress.setValue(0);
+        const auto exploration = rf::exploreTopologies(document, options,
+            [&](double fraction, const std::string& name, int index, int total, double cost) {
+                progress.setLabelText(QString("Topology %1 of %2: %3\nBest cost: %4")
+                    .arg(index + 1).arg(total).arg(QString::fromStdString(name)).arg(cost, 0, 'g', 4));
+                progress.setValue(static_cast<int>(std::clamp(fraction, 0.0, 1.0) * 1000));  // processes events
+                return !progress.wasCanceled();
+            });
+        progress.close();
+        if (exploration.results.empty()) {
+            QMessageBox box(QMessageBox::Information, "Optimization",
+                            "No topology could be designed and optimized for this load.", QMessageBox::Ok, parent);
+            QStringList lines;
+            for (const auto& line : exploration.skipped) lines << QString::fromStdString(line);
+            box.setDetailedText(lines.join('\n'));
+            box.exec();
+            return std::nullopt;
+        }
+        const auto chosen = chooseTopology(parent, document, exploration);
+        if (!chosen) return std::nullopt;
+        auto next = document;
+        next.components = exploration.results[*chosen].optimization.components;
+        const int count = static_cast<int>(next.components.size());
+        next.selected = count == 0 ? -1 : (document.selected >= 0 && document.selected < count ? document.selected : 0);
+        return next;
+    } catch (const std::exception& e) {
+        QMessageBox::warning(parent, "Cannot optimize", e.what());
+        return std::nullopt;
+    }
+}
+}
+
 std::optional<rf::Document> optimizationWizard(QWidget* parent, const rf::Document& document,
                                                const rf::Sweep& sweep, bool terminated)
 {
@@ -337,8 +476,8 @@ std::optional<rf::Document> optimizationWizard(QWidget* parent, const rf::Docume
     dialog.setWindowTitle("Optimization");
     auto* layout = new QVBoxLayout(&dialog);
     auto* intro = new QLabel(QString("Adjusts the component values of the current network so that the "
-        "%1 limit(s) defined in Markers / limits are met over %2 - %3 MHz (%4). The topology, "
-        "measured blocks and the start/goal impedances are not changed.")
+        "%1 limit(s) defined in Markers / limits are met over %2 - %3 MHz (%4). By default the "
+        "topology, measured blocks and the start/goal impedances are kept.")
         .arg(document.responseLimits.size()).arg(sweep.startMHz, 0, 'g', 9).arg(sweep.stopMHz, 0, 'g', 9)
         .arg(terminated ? "terminated S11 view; limits on other traces are ignored"
                         : "two-port view"));
@@ -376,8 +515,47 @@ std::optional<rf::Document> optimizationWizard(QWidget* parent, const rf::Docume
     layout->addWidget(lengths);
     layout->addWidget(impedances);
     layout->addWidget(resistors);
+
+    const bool hasMeasuredBlock = std::any_of(document.components.begin(), document.components.end(),
+        [](const rf::Component& c) { return c.kind == rf::Kind::Measured; });
+    const bool canExplore = terminated && !hasMeasuredBlock;
+    auto* explore = new QCheckBox("Also try other common matching topologies");
+    explore->setObjectName("optimizeExplore");
+    explore->setEnabled(canExplore);
+    explore->setToolTip(!terminated ? "Only available in the terminated S11 view, where the load is known."
+        : hasMeasuredBlock ? "A network with measured blocks cannot be replaced by other topologies."
+        : "Designs L-section, Pi, Tee, tapped, quarter-wave and stub matching networks for the load "
+          "at the centre of the limit band, optimizes each one and ranks them. Each topology gets a "
+          "third of the search effort.");
+    layout->addWidget(explore);
+    auto* topologies = new QGroupBox("Topologies to try");
+    topologies->setObjectName("optimizeTopologies");
+    auto* topologyLayout = new QVBoxLayout(topologies);
+    auto* ladders = new QCheckBox("Lumped L-section ladders (low-pass and high-pass)");
+    ladders->setObjectName("optimizeLadders");
+    auto* resonant = new QCheckBox("Pi, Tee and tapped-resonator networks");
+    resonant->setObjectName("optimizeResonant");
+    auto* lines = new QCheckBox("Transmission lines: quarter-wave transformers and stubs");
+    lines->setObjectName("optimizeLines");
+    for (auto* box : {ladders, resonant, lines}) {
+        box->setChecked(true);
+        topologyLayout->addWidget(box);
+    }
+    auto* sectionRow = new QHBoxLayout;
+    auto* maxSections = new QSpinBox;
+    maxSections->setObjectName("optimizeSections");
+    maxSections->setRange(1, 6);
+    maxSections->setValue(3);
+    sectionRow->addWidget(new QLabel("Maximum sections of ladders and quarter-wave transformers"));
+    sectionRow->addWidget(maxSections);
+    sectionRow->addStretch(1);
+    topologyLayout->addLayout(sectionRow);
+    topologies->setEnabled(false);
+    layout->addWidget(topologies);
+    QObject::connect(explore, &QCheckBox::toggled, topologies, &QWidget::setEnabled);
+
     auto* note = new QLabel("The result is applied only if you accept it, and can be undone. "
-                            "Limits that cannot be met with this topology are reported.");
+                            "Limits that cannot be met with a topology are reported.");
     note->setWordWrap(true);
     layout->addWidget(note);
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
@@ -386,6 +564,13 @@ std::optional<rf::Document> optimizationWizard(QWidget* parent, const rf::Docume
     layout->addWidget(buttons);
     QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
     QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    // Exploring needs at least one family of topologies (the current network is always tried).
+    const auto updateOk = [=] {
+        buttons->button(QDialogButtonBox::Ok)->setEnabled(
+            !explore->isChecked() || ladders->isChecked() || resonant->isChecked() || lines->isChecked());
+    };
+    for (auto* box : {explore, ladders, resonant, lines})
+        QObject::connect(box, &QCheckBox::toggled, &dialog, updateOk);
     if (dialog.exec() != QDialog::Accepted) return std::nullopt;
 
     rf::OptimizationSettings settings;
@@ -399,6 +584,17 @@ std::optional<rf::Document> optimizationWizard(QWidget* parent, const rf::Docume
     settings.lineLengths = lengths->isChecked();
     settings.lineImpedances = impedances->isChecked();
     settings.resistors = resistors->isChecked();
+
+    if (explore->isChecked()) {
+        rf::TopologyOptions options;
+        options.optimization = settings;
+        options.optimization.maxEvaluations = std::max(300, settings.maxEvaluations / 3);  // per topology
+        options.maxSections = maxSections->value();
+        options.lumpedLadders = ladders->isChecked();
+        options.resonantNetworks = resonant->isChecked();
+        options.transmissionLines = lines->isChecked();
+        return runExploration(parent, document, options);
+    }
 
     try {
         QProgressDialog progress("Optimizing the network...", "Stop", 0, settings.maxEvaluations, parent);
