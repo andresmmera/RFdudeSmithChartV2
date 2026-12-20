@@ -83,6 +83,18 @@ QComboBox* choices(QFormLayout* form, const QString& label, const QString& name,
     return box;
 }
 
+/// Read-only preview with a chosen preferred height (the default of a text area is 192 pixels,
+/// whatever its minimum). It still grows when the dialog is enlarged.
+class PreviewEdit : public QPlainTextEdit
+{
+public:
+    explicit PreviewEdit(int height) : height_(height) {}
+    QSize sizeHint() const override { return {560, height_}; }
+
+private:
+    int height_;
+};
+
 /// Extra preview text from a wizard's decorate hook.
 struct Decoration
 {
@@ -94,11 +106,12 @@ struct Decoration
 /// @param decorate Optional: adjusts the new document further (for example adds limits) and returns
 /// text for the preview. It may throw to reject the current settings.
 /// @param replacementNote Show the line that explains that applying replaces the current network.
+/// @param previewHeight Minimum height in pixels of the preview area.
 std::optional<rf::Document> runWizard(QDialog& dialog, QVBoxLayout* layout,
                                       const rf::Document& original,
                                       const std::function<rf::Document()>& generate,
                                       const std::function<Decoration(rf::Document&)>& decorate = {},
-                                      bool replacementNote = true)
+                                      bool replacementNote = true, int previewHeight = 220)
 {
     if (replacementNote) {
         auto* warning = new QLabel("Applying replaces the current network and its start/goal impedances. "
@@ -106,10 +119,10 @@ std::optional<rf::Document> runWizard(QDialog& dialog, QVBoxLayout* layout,
         warning->setWordWrap(true);
         layout->addWidget(warning);
     }
-    auto* preview = new QPlainTextEdit;
+    auto* preview = new PreviewEdit(previewHeight);
     preview->setObjectName("synthesisPreview");
     preview->setReadOnly(true);
-    preview->setMinimumSize(560, 220);
+    preview->setMinimumSize(560, previewHeight);
     layout->addWidget(preview);
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
     buttons->button(QDialogButtonBox::Ok)->setText("Replace network");
@@ -437,7 +450,7 @@ std::optional<MatchOutcome> matchWizard(QWidget* parent, const rf::Document& doc
                     .arg(next.frequencyMHz, 0, 'g', 9).arg(families.join(", ")).arg(inspectSections->value()),
                 true};
     };
-    auto result = runWizard(dialog, layout, document, generate, decorate, false);
+    auto result = runWizard(dialog, layout, document, generate, decorate, false, 120);
     if (!result) return std::nullopt;
     MatchOutcome outcome{std::move(*result), std::nullopt};
     if (broadband->isChecked()) {
@@ -840,7 +853,7 @@ OptimizationOutcome optimizationWizard(QWidget* parent, const rf::Document& docu
         : "Designs L-section, Pi, Tee, tapped, quarter-wave and stub matching networks for the load "
           "at the centre of the limit band, optimizes each one and ranks them. Each topology gets a "
           "third of the search effort.");
-    explore->setChecked(canExplore);  // on by default whenever it is available
+    explore->setChecked(false);  // on by default whenever it is available
     layout->addWidget(explore);
     auto* topologies = new QGroupBox("Topologies to try");
     topologies->setObjectName("optimizeTopologies");
