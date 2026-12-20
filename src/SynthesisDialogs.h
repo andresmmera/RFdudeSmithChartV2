@@ -2,6 +2,7 @@
 
 #include "FrequencyResponse.h"
 #include "RfModel.h"
+#include "Synthesis.h"
 
 #include <optional>
 
@@ -10,8 +11,13 @@ class QWidget;
 /// @brief Result of the MatchMe wizard.
 struct MatchOutcome
 {
-    rf::Document document;  ///< The new network; for broadband matching also the S11 limit and sweep.
-    bool optimize = false;  ///< Broadband matching: the caller should optimize the new network at once.
+    /// Single frequency: the new network. Broadband matching: the document without a network yet,
+    /// but with the new start / goal impedances, the S11 limit and the sweep.
+    rf::Document document;
+    /// Broadband matching: the topologies to inspect. The caller passes it to inspectTopologies() and
+    /// replaces the network only if the user applies one; the current document must stay untouched
+    /// otherwise.
+    std::optional<rf::TopologyOptions> inspect;
 };
 
 std::optional<MatchOutcome> matchWizard(QWidget* parent, const rf::Document& document);
@@ -46,3 +52,10 @@ OptimizationOutcome optimizationWizard(QWidget* parent, const rf::Document& docu
 /// lengths and impedances are varied. The progress and result dialogs are shown.
 OptimizationOutcome optimizationRun(QWidget* parent, const rf::Document& document,
                                     const rf::Sweep& sweep, bool terminated);
+
+/// @brief Designs, optimizes and ranks the topologies of @p options for @p document (broadband MatchMe).
+/// @details Shows a cancellable progress dialog and then the ranked list (see rf::exploreTopologies()).
+/// Nothing is changed here: the outcome holds the network the user applied, if any, to be set and
+/// memorized by the caller with rf::applyOptimization().
+OptimizationOutcome inspectTopologies(QWidget* parent, const rf::Document& document,
+                                      const rf::TopologyOptions& options);

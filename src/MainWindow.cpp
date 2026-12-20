@@ -399,16 +399,27 @@ void MainWindow::buildActions()
 
     auto* match = action(network, tr("MatchMe wizard..."), QKeySequence("W"), "matchWizard", [this] {
         const auto value = matchWizard(this, document_);
-        if (!value || !change([&](rf::Document& d) { d = value->document; })) return;
-        // Broadband matching came with an S11 limit and a terminated-view sweep: show them and
-        // optimize the new network against the limit right away.
-        if (!value->optimize || document_.components.empty()) return;
+        if (!value) return;
+        if (!value->inspect) {
+            change([&](rf::Document& d) { d = value->document; });
+            return;
+        }
+        // Broadband matching: the network is replaced only if the user applies one of the topologies.
+        // The new start / goal impedances, the S11 limit and the sweep come with it in one undoable step.
+        const auto outcome = inspectTopologies(this, value->document, *value->inspect);
+        if (!outcome.network) return;
         twoPortResponse_ = false;  // a freshly created panel must not switch to the two-port view
+        rf::OptimizationMemorized stored;
+        const bool changed = change([&](rf::Document& d) {
+            d = value->document;
+            stored = rf::applyOptimization(d, &*outcome.network, false);
+        });
+        if (!changed) return;
         showFrequencyResponse();
-        optimizeNetwork({document_.frequencyResponseStartMHz, document_.frequencyResponseStopMHz,
-                         document_.frequencyResponsePoints, document_.frequencyResponseLogarithmic,
-                         document_.frequencyResponsePortOhms},
-                        true, false);
+        if (!stored.optimized)
+            QMessageBox::warning(this, tr("Memory full"),
+                tr("At most %1 networks can be memorized, so the new network could not be "
+                   "memorized. Remove a memorized network first.").arg(rf::maxMemorizedNetworks));
     });
     describe(match, tr("MatchMe"), tr("MatchMe wizard (W)"));
     synthesisBar->addAction(match);

@@ -83,17 +83,29 @@ QComboBox* choices(QFormLayout* form, const QString& label, const QString& name,
     return box;
 }
 
+/// Extra preview text from a wizard's decorate hook.
+struct Decoration
+{
+    QString text;
+    /// Replaces the list of components and the endpoint (for wizards that do not produce a network yet).
+    bool replacesNetworkSummary = false;
+};
+
 /// @param decorate Optional: adjusts the new document further (for example adds limits) and returns
 /// text for the preview. It may throw to reject the current settings.
+/// @param replacementNote Show the line that explains that applying replaces the current network.
 std::optional<rf::Document> runWizard(QDialog& dialog, QVBoxLayout* layout,
                                       const rf::Document& original,
                                       const std::function<rf::Document()>& generate,
-                                      const std::function<QString(rf::Document&)>& decorate = {})
+                                      const std::function<Decoration(rf::Document&)>& decorate = {},
+                                      bool replacementNote = true)
 {
-    auto* warning = new QLabel("Applying replaces the current network and its start/goal impedances. "
-                               "Cancel leaves it unchanged. Replacement can be undone.");
-    warning->setWordWrap(true);
-    layout->addWidget(warning);
+    if (replacementNote) {
+        auto* warning = new QLabel("Applying replaces the current network and its start/goal impedances. "
+                                   "Cancel leaves it unchanged. Replacement can be undone.");
+        warning->setWordWrap(true);
+        layout->addWidget(warning);
+    }
     auto* preview = new QPlainTextEdit;
     preview->setObjectName("synthesisPreview");
     preview->setReadOnly(true);
@@ -121,21 +133,23 @@ std::optional<rf::Document> runWizard(QDialog& dialog, QVBoxLayout* layout,
             next.selected = generated.selected;
             next.vswrCircle = generated.vswrCircle;
             next.qCurves = original.qCurves || generated.qCurves;
-            const QString extra = decorate ? decorate(next) : QString();
+            const Decoration extra = decorate ? decorate(next) : Decoration{};
             const auto evaluation = rf::evaluate(next);
             QString text = QString::fromStdString(next.title)
                            + QString("\nFrequency: %1 MHz; Z0: %2 Ω\nStart: %3\nGoal: %4\n\n")
                                  .arg(next.frequencyMHz, 0, 'g', 9).arg(next.referenceOhms, 0, 'g', 9)
                                  .arg(impedanceText(rf::Impedance::fromOhms(next.startOhms)),
                                       impedanceText(rf::Impedance::fromOhms(next.goalOhms)));
-            if (next.components.empty()) text += "No matching elements required.\n";
-            for (std::size_t i = 0; i < next.components.size(); ++i) {
-                const auto& c = next.components[i];
-                text += QString("%1. %2: %3\n").arg(i + 1)
-                            .arg(QString::fromStdString(rf::connectionName(c.connection)), componentDescription(c));
+            if (!extra.replacesNetworkSummary) {
+                if (next.components.empty()) text += "No matching elements required.\n";
+                for (std::size_t i = 0; i < next.components.size(); ++i) {
+                    const auto& c = next.components[i];
+                    text += QString("%1. %2: %3\n").arg(i + 1)
+                                .arg(QString::fromStdString(rf::connectionName(c.connection)), componentDescription(c));
+                }
+                text += "\nEndpoint: " + impedanceText(evaluation.nodes.back());
             }
-            text += "\nEndpoint: " + impedanceText(evaluation.nodes.back());
-            if (!extra.isEmpty()) text += "\n\n" + extra;
+            if (!extra.text.isEmpty()) text += (extra.replacesNetworkSummary ? "" : "\n\n") + extra.text;
             preview->setPlainText(text);
             result = std::move(next);
             buttons->button(QDialogButtonBox::Ok)->setEnabled(true);
@@ -180,10 +194,12 @@ std::optional<MatchOutcome> matchWizard(QWidget* parent, const rf::Document& doc
                          {"Lumped low-pass", "Lumped high-pass", "Quarter-wave transformer",
                           "Single stub", "Double stub", "Pi network", "Tee network",
                           "Tapped resonator", "Double-tapped resonator"});
+    auto* typeLabel = form->labelForField(type);
     auto* broadband = new QCheckBox("Broadband matching");
     broadband->setObjectName("matchBroadband");
-    broadband->setToolTip("Match over a band instead of at one frequency: the network is designed at the "
-                          "centre of the band, an S11 limit is added, and the network is optimized to meet it.");
+    broadband->setToolTip("Match over a band instead of at one frequency: choose which topologies to inspect; "
+                          "each is designed at the centre of the band and optimized to meet an S11 limit over "
+                          "the band, and you pick the one that replaces the network.");
     form->addRow(broadband);
     auto* frequency = addFrequencyRow(form, "Design frequency", "matchFrequency", document.frequencyMHz);
     auto* frequencyLabel = form->labelForField(frequency->parentWidget());
@@ -195,10 +211,6 @@ std::optional<MatchOutcome> matchWizard(QWidget* parent, const rf::Document& doc
     auto* targetS11 = field(bandForm, "Target S11 (dB)", "matchTargetS11", -15,
                             std::max(document.decimalPlaces, 1), -100, -0.1);
     targetS11->setToolTip("S11 must stay at or below this level over the whole band.");
-    auto* bandNote = new QLabel("Designed at the centre of the band. Applying also adds an S11 limit over "
-                                "the band and starts the optimization of the new network.");
-    bandNote->setWordWrap(true);
-    bandForm->addRow(bandNote);
     bandBox->setVisible(false);
     layout->addWidget(bandBox);
     const auto updateBroadband = [&dialog, broadband, frequency, frequencyLabel, bandBox] {
@@ -207,8 +219,7 @@ std::optional<MatchOutcome> matchWizard(QWidget* parent, const rf::Document& doc
         if (frequencyLabel) frequencyLabel->setVisible(!on);
         bandBox->setVisible(on);
         if (auto* buttons = dialog.findChild<QDialogButtonBox*>())
-            buttons->button(QDialogButtonBox::Ok)->setText(on ? "Replace network and optimize"
-                                                              : "Replace network");
+            buttons->button(QDialogButtonBox::Ok)->setText(on ? "Inspect topologies" : "Replace network");
     };
     QObject::connect(broadband, &QCheckBox::toggled, broadband, updateBroadband);
     // Start and goal impedances sit side by side, each with R + jX on one line.
@@ -249,9 +260,38 @@ std::optional<MatchOutcome> matchWizard(QWidget* parent, const rf::Document& doc
     auto* loadedQ = field(settings, "Loaded Q", "matchQ", 5, document.decimalPlaces, 0.1, 100);
     auto* tapInductance = field(settings, "Tap inductor (nH)", "matchTapInductance", 10,
                                 document.decimalPlaces, 0, 1e6);
+    // Broadband matching: only these are shown in Settings, and the rows above are hidden.
+    QList<QWidget*> inspectRows;
+    const auto inspectRow = [&](QWidget* widget) { settings->addRow(widget); inspectRows << widget; return widget; };
+    auto* inspectTitle = new QLabel("<b>Topologies to inspect</b>");
+    inspectRow(inspectTitle);
+    const auto inspectCheck = [&](const QString& name, const QString& text, const QString& tip) {
+        auto* box = new QCheckBox(text);
+        box->setObjectName(name);
+        box->setToolTip(tip);
+        box->setChecked(true);
+        inspectRow(box);
+        return box;
+    };
+    auto* inspectLadders = inspectCheck("matchInspectLadders", "Lumped L-section ladders (low-pass and high-pass)",
+        "Ladders whose sections are all low-pass or all high-pass.");
+    auto* inspectMixed = inspectCheck("matchInspectMixed", "Mixed low-pass / high-pass L-section ladders (2 to 4 sections)",
+        "Ladders whose sections are not all low-pass or all high-pass, for example LP-HP. "
+        "The pattern in the result list starts at the load.");
+    auto* inspectResonant = inspectCheck("matchInspectResonant", "Pi, Tee and tapped-resonator networks",
+        "Pi and Tee networks with every combination of low-pass and high-pass halves, tapped-C and tapped-L.");
+    auto* inspectLines = inspectCheck("matchInspectLines", "Transmission lines: quarter-wave transformers and stubs",
+        "Quarter-wave transformers (equal-ratio, binomial, Chebyshev) and single / double, open / shorted stubs.");
+    auto* inspectSections = new QSpinBox;
+    inspectSections->setObjectName("matchInspectSections");
+    inspectSections->setRange(1, 6);
+    inspectSections->setValue(3);
+    auto* inspectSectionsLabel = new QLabel("Maximum sections of ladders and quarter-wave transformers");
+    settings->addRow(inspectSectionsLabel, inspectSections);
+    inspectRows << inspectSectionsLabel << inspectSections;
     auto* note = new QLabel;
     note->setWordWrap(true);
-    const auto updateControls = [settings, settingsBox, type, sections, stub, reactance, weighting, ripple, halfBands, tap, loadedQ, tapInductance, note] {
+    const auto updateControls = [settings, settingsBox, type, typeLabel, broadband, inspectRows, sections, stub, reactance, weighting, ripple, halfBands, tap, loadedQ, tapInductance, note] {
         // Indexed like rf::MatchType.
         static const QStringList details = {
                                              "Legacy MatchMe: equal-ratio resistance steps, with series reactance compensation at the ends.",
@@ -279,7 +319,9 @@ std::optional<MatchOutcome> matchWizard(QWidget* parent, const rf::Document& doc
         const auto topology = static_cast<rf::MatchType>(type->currentIndex());
         const bool stubs = topology == rf::MatchType::SingleStub || topology == rf::MatchType::DoubleStub;
         bool anySettings = false;
-        const auto setRowVisible = [settings, &anySettings](QWidget* field, bool visible) {
+        const bool wide = broadband->isChecked();
+        const auto setRowVisible = [settings, &anySettings, wide](QWidget* field, bool visible) {
+            visible = visible && !wide;  // broadband matching inspects several topologies at once
             field->setVisible(visible);
             settings->labelForField(field)->setVisible(visible);
             anySettings = anySettings || visible;
@@ -299,7 +341,11 @@ std::optional<MatchOutcome> matchWizard(QWidget* parent, const rf::Document& doc
         const bool doubleTapped = topology == rf::MatchType::DoubleTapped;
         setRowVisible(loadedQ, halves || tapped || doubleTapped);
         setRowVisible(tapInductance, doubleTapped);
-        settingsBox->setVisible(anySettings);
+        for (auto* widget : inspectRows) widget->setVisible(wide);
+        type->setVisible(!wide);
+        if (typeLabel) typeLabel->setVisible(!wide);
+        note->setVisible(!wide);
+        settingsBox->setVisible(anySettings || wide);
         note->setText(details.value(type->currentIndex())
                       + " Uses start/goal settings, not the selected row. Equal resistances are "
                         "preserved; no example load is substituted.");
@@ -307,6 +353,7 @@ std::optional<MatchOutcome> matchWizard(QWidget* parent, const rf::Document& doc
     QObject::connect(type, &QComboBox::currentIndexChanged, type, updateControls);
     QObject::connect(sections, &QSpinBox::valueChanged, sections, updateControls);
     QObject::connect(weighting, &QComboBox::currentIndexChanged, weighting, updateControls);
+    QObject::connect(broadband, &QCheckBox::toggled, broadband, updateControls);
     updateControls();
     layout->addWidget(note);
     const auto generate = [&] {
@@ -325,22 +372,35 @@ std::optional<MatchOutcome> matchWizard(QWidget* parent, const rf::Document& doc
                        fieldValue(startX, document.startOhms.imag())};
         s.goalOhms = {fieldValue(goalR, document.goalOhms.real()),
                       fieldValue(goalX, document.goalOhms.imag())};
+        s.referenceOhms = document.referenceOhms;
         if (broadband->isChecked()) {
             if (!(bandStop->value() > bandStart->value()))
                 throw std::invalid_argument("The end frequency must be above the start frequency.");
             if (s.goalOhms.imag() != 0)
                 throw std::invalid_argument("Broadband matching needs a purely resistive goal impedance: "
                                             "S11 is measured against its resistance.");
-            s.frequencyMHz = (bandStart->value() + bandStop->value()) / 2;
-        } else {
-            s.frequencyMHz = frequency->value();
+            if (!(s.startOhms.real() > 0))
+                throw std::invalid_argument("Broadband matching needs a starting impedance with a positive resistance.");
+            if (!inspectLadders->isChecked() && !inspectMixed->isChecked() && !inspectResonant->isChecked()
+                && !inspectLines->isChecked())
+                throw std::invalid_argument("Select at least one topology to inspect.");
+            // No network yet: the topologies are designed and ranked after this dialog, and the
+            // network is replaced only by the one the user applies.
+            rf::Document wide;
+            wide.title = "MatchMe: broadband matching";
+            wide.startOhms = s.startOhms;
+            wide.goalOhms = s.goalOhms;
+            wide.frequencyMHz = (bandStart->value() + bandStop->value()) / 2;
+            wide.referenceOhms = s.referenceOhms;
+            wide.selected = -1;
+            return wide;
         }
-        s.referenceOhms = document.referenceOhms;
+        s.frequencyMHz = frequency->value();
         return rf::synthesizeMatch(s);
     };
     // Broadband matching also sets the goal: an S11 limit over the band, shown on a sweep that
     // surrounds it, in the terminated view where the load is matched.
-    const auto decorate = [&](rf::Document& next) -> QString {
+    const auto decorate = [&](rf::Document& next) -> Decoration {
         if (!broadband->isChecked()) return {};
         const double low = bandStart->value();
         const double high = bandStop->value();
@@ -366,17 +426,39 @@ std::optional<MatchOutcome> matchWizard(QWidget* parent, const rf::Document& doc
         next.frequencyResponseLogarithmic = high / low > 10;
         next.frequencyResponsePortOhms = next.goalOhms.real();
         next.frequencyResponseTerminated = true;
-        return QString("Broadband matching: S11 <= %1 dB over %2 - %3 MHz (designed at %4 MHz).\n"
-                       "The limit \"%5\" is added, the response sweep is set to %6 - %7 MHz (terminated S11 view) "
-                       "and the new network is then optimized.")
-            .arg(limit.levelDb, 0, 'g', 6).arg(low, 0, 'g', 9).arg(high, 0, 'g', 9)
-            .arg(next.frequencyMHz, 0, 'g', 9).arg(QString::fromStdString(limit.name))
-            .arg(next.frequencyResponseStartMHz, 0, 'g', 9).arg(next.frequencyResponseStopMHz, 0, 'g', 9);
+        QStringList families;
+        if (inspectLadders->isChecked()) families << "lumped L-section ladders";
+        if (inspectMixed->isChecked()) families << "mixed LP/HP ladders";
+        if (inspectResonant->isChecked()) families << "Pi, Tee and tapped networks";
+        if (inspectLines->isChecked()) families << "quarter-wave transformers and stubs";
+        return {QString("Broadband matching: S11 <= %1 dB over %2 - %3 MHz (designed at %4 MHz).\n\n"
+                        "Topologies to inspect: %5 (up to %6 sections).")
+                    .arg(limit.levelDb, 0, 'g', 6).arg(low, 0, 'g', 9).arg(high, 0, 'g', 9)
+                    .arg(next.frequencyMHz, 0, 'g', 9).arg(families.join(", ")).arg(inspectSections->value()),
+                true};
     };
-    auto result = runWizard(dialog, layout, document, generate, decorate);
+    auto result = runWizard(dialog, layout, document, generate, decorate, false);
     if (!result) return std::nullopt;
-    return MatchOutcome{std::move(*result), broadband->isChecked()};
+    MatchOutcome outcome{std::move(*result), std::nullopt};
+    if (broadband->isChecked()) {
+        const auto& d = outcome.document;
+        rf::TopologyOptions options;
+        options.optimization.sweep = {d.frequencyResponseStartMHz, d.frequencyResponseStopMHz,
+                                      d.frequencyResponsePoints, d.frequencyResponseLogarithmic,
+                                      d.frequencyResponsePortOhms};
+        options.optimization.terminated = true;
+        options.optimization.maxEvaluations = 5000;  // per topology: a third of the "Normal" effort
+        options.maxSections = inspectSections->value();
+        options.lumpedLadders = inspectLadders->isChecked();
+        options.mixedLadders = inspectMixed->isChecked();
+        options.resonantNetworks = inspectResonant->isChecked();
+        options.transmissionLines = inspectLines->isChecked();
+        options.includeCurrent = false;  // the document has no network yet
+        outcome.inspect = options;
+    }
+    return outcome;
 }
+
 
 std::optional<rf::Document> filterWizard(QWidget* parent, const rf::Document& document)
 {
@@ -844,4 +926,10 @@ OptimizationOutcome optimizationRun(QWidget* parent, const rf::Document& documen
     request.settings.sweep = sweep;
     request.settings.terminated = terminated;
     return runOptimization(parent, document, request);
+}
+
+OptimizationOutcome inspectTopologies(QWidget* parent, const rf::Document& document,
+                                      const rf::TopologyOptions& options)
+{
+    return runExploration(parent, document, options);
 }
