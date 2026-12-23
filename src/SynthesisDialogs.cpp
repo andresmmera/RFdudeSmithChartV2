@@ -4,6 +4,7 @@
 #include "Editors.h"
 #include "SmithChartWidget.h"
 #include "Synthesis.h"
+#include "Touchstone.h"
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -15,8 +16,10 @@
 #include <QHeaderView>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QList>
 #include <QMessageBox>
 #include <QPlainTextEdit>
+#include <QSignalBlocker>
 #include <QProgressDialog>
 #include <QPushButton>
 #include <QSpinBox>
@@ -250,6 +253,33 @@ std::optional<MatchOutcome> matchWizard(QWidget* parent, const rf::Document& doc
     auto* startX = start.reactance;
     auto* goalR = goal.resistance;
     auto* goalX = goal.reactance;
+    // An imported one-port (S1P) load replaces the starting impedance fields. At one frequency they
+    // show the impedance the file gives at the design frequency; over a band only the file's name.
+    const auto& load = document.measuredLoad;
+    if (load) {
+        const QString name = QString::fromStdString(load->name);
+        start.box->setTitle("Starting impedance (S1P: " + name + ")");
+        for (auto* spin : {startR, startX}) {
+            spin->setRange(-1e12, 1e12);
+            spin->setReadOnly(true);
+            spin->setButtonSymbols(QAbstractSpinBox::NoButtons);
+            spin->setToolTip("Impedance of the imported S1P load at the design frequency");
+        }
+        auto* loadName = new QLabel("Imported load: " + name);
+        loadName->setObjectName("matchLoadName");
+        loadName->setToolTip(measuredDescription(*load));
+        loadName->setWordWrap(true);
+        loadName->setVisible(false);
+        const QList<QWidget*> startFields = start.box->findChildren<QWidget*>(Qt::FindDirectChildrenOnly);
+        start.box->layout()->addWidget(loadName);
+        const auto showLoad = [=, box = start.box] {
+            const bool wide = broadband->isChecked();
+            for (auto* widget : startFields) widget->setVisible(!wide);
+            loadName->setVisible(wide);
+            box->setTitle(wide ? QString("Starting impedance") : "Starting impedance (S1P: " + name + ")");
+        };
+        QObject::connect(broadband, &QCheckBox::toggled, broadband, showLoad);
+    }
     // Topology-specific options; the whole box is hidden when the topology has none.
     auto* settingsBox = new QGroupBox("Settings");
     auto* settings = new QFormLayout(settingsBox);
@@ -381,11 +411,33 @@ std::optional<MatchOutcome> matchWizard(QWidget* parent, const rf::Document& doc
         s.maxReflection = ripple->value();
         s.tapInductanceNh = tapInductance->value();
         s.q = loadedQ->value();
-        s.startOhms = {fieldValue(startR, document.startOhms.real()),
-                       fieldValue(startX, document.startOhms.imag())};
         s.goalOhms = {fieldValue(goalR, document.goalOhms.real()),
                       fieldValue(goalX, document.goalOhms.imag())};
         s.referenceOhms = document.referenceOhms;
+        if (load) {
+            // The file has no data outside its frequency range, and the design uses the load at
+            // the design frequency or, over a band, at its centre.
+            const bool wide = broadband->isChecked();
+            const double low = wide ? bandStart->value() : frequency->value();
+            const double high = wide ? bandStop->value() : frequency->value();
+            const double first = load->samples.front().frequencyMHz;
+            const double last = load->samples.back().frequencyMHz;
+            if (low < first || high > last)
+                throw std::invalid_argument(std::string(wide ? "The band" : "The design frequency")
+                    + " must lie inside the frequency range of the S1P load ("
+                    + QString::number(first, 'g', 7).toStdString() + " - "
+                    + QString::number(last, 'g', 7).toStdString() + " MHz).");
+            s.startOhms = rf::startingImpedance(document, (low + high) / 2).ohms();
+            if (!wide) {  // show what the file gives at the design frequency
+                const QSignalBlocker blockR(startR);
+                const QSignalBlocker blockX(startX);
+                startR->setValue(s.startOhms.real());
+                startX->setValue(s.startOhms.imag());
+            }
+        } else {
+            s.startOhms = {fieldValue(startR, document.startOhms.real()),
+                           fieldValue(startX, document.startOhms.imag())};
+        }
         if (broadband->isChecked()) {
             if (!(bandStop->value() > bandStart->value()))
                 throw std::invalid_argument("The end frequency must be above the start frequency.");
@@ -414,6 +466,7 @@ std::optional<MatchOutcome> matchWizard(QWidget* parent, const rf::Document& doc
     // Broadband matching also sets the goal: an S11 limit over the band, shown on a sweep that
     // surrounds it, in the terminated view where the load is matched.
     const auto decorate = [&](rf::Document& next) -> Decoration {
+        next.measuredLoad = load;  // an S1P stays the load; runWizard clears it for typed impedances
         if (!broadband->isChecked()) return {};
         const double low = bandStart->value();
         const double high = bandStop->value();
@@ -437,6 +490,10 @@ std::optional<MatchOutcome> matchWizard(QWidget* parent, const rf::Document& doc
         next.frequencyResponseStopMHz = std::min(high + (high - low), 1e12);
         next.frequencyResponsePoints = 401;
         next.frequencyResponseLogarithmic = high / low > 10;
+        if (load) {  // no extrapolation: the sweep stays inside the file's range
+            next.frequencyResponseStartMHz = std::max(next.frequencyResponseStartMHz, load->samples.front().frequencyMHz);
+            next.frequencyResponseStopMHz = std::min(next.frequencyResponseStopMHz, load->samples.back().frequencyMHz);
+        }
         next.frequencyResponsePortOhms = next.goalOhms.real();
         next.frequencyResponseTerminated = true;
         QStringList families;
