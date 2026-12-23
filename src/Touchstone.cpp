@@ -223,6 +223,22 @@ SParameters measuredParameters(const TouchstoneData& data, double frequency, dou
     return s;
 }
 
+void setMeasuredLoad(Document& document, TouchstoneData data)
+{
+    if (data.ports != 1) fail("a starting load must be a one-port (.s1p) file.");
+    validate(data);
+    document.measuredLoad = std::move(data);
+    const auto& samples = document.measuredLoad->samples;
+    document.frequencyResponseConfigured = true;
+    document.frequencyResponseTerminated = true;
+    document.frequencyResponseStartMHz = samples.front().frequencyMHz;
+    document.frequencyResponseStopMHz = samples.back().frequencyMHz;
+    document.frequencyResponsePoints = 401;
+    document.frequencyResponseLogarithmic = false;
+    document.frequencyResponsePortOhms = document.measuredLoad->referenceOhms;
+    document.frequencyMHz = clampMeasuredFrequency(document, document.frequencyMHz);
+}
+
 Impedance startingImpedance(const Document& document)
 {
     return startingImpedance(document, document.frequencyMHz);

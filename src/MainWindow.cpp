@@ -953,14 +953,7 @@ bool MainWindow::importTouchstone(const QString& path)
             suffix == "s1p" ? 1 : 2, QFileInfo(path).fileName().toStdString());
         if (!change([&](rf::Document& d) {
             if (data.ports == 1) {
-                d.measuredLoad = data;
-                d.frequencyResponseConfigured = true;
-                d.frequencyResponseTerminated = true;
-                d.frequencyResponseStartMHz = data.samples.front().frequencyMHz;
-                d.frequencyResponseStopMHz = data.samples.back().frequencyMHz;
-                d.frequencyResponsePoints = 401;
-                d.frequencyResponseLogarithmic = false;
-                d.frequencyResponsePortOhms = data.referenceOhms;
+                rf::setMeasuredLoad(d, data);
             }
             else {
                 auto c = rf::defaultComponent(rf::Kind::Measured, d.frequencyMHz, d.referenceOhms);
