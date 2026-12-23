@@ -28,6 +28,8 @@
 #include <QKeyEvent>
 #include <QMenuBar>
 #include <QMenu>
+#include <QInputDialog>
+#include <QLineEdit>
 #include <QMessageBox>
 #include <QMimeData>
 #include <QPointer>
@@ -801,8 +803,20 @@ void MainWindow::memorizeNetwork()
                 .arg(rf::maxMemorizedNetworks));
         return;
     }
-    keepingFocus([this] {
-        change([](rf::Document& d) { d.memories.push_back(rf::memorize(d)); });
+    // Ask for the name first, offering the automatic one. Cancel memorizes nothing; an empty
+    // name keeps the automatic one.
+    const QString suggested = QString::fromStdString(rf::memorize(document_).name);
+    bool accepted = false;
+    QString name = QInputDialog::getText(this, tr("Memorize network"), tr("Name"), QLineEdit::Normal,
+                                         suggested, &accepted).trimmed().left(200);
+    if (!accepted) return;
+    if (name.isEmpty()) name = suggested;
+    keepingFocus([this, name] {
+        change([&name](rf::Document& d) {
+            auto memory = rf::memorize(d);
+            memory.name = name.toStdString();
+            d.memories.push_back(std::move(memory));
+        });
         // The memory is shown in the response panel, so make sure the panel is visible. Unlike
         // showFrequencyResponse() this does not focus the plot: the user is probably tuning.
         ensureFrequencyResponse();
