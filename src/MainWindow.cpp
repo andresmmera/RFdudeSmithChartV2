@@ -1,6 +1,7 @@
 #include "MainWindow.h"
 
 #include "DocumentIO.h"
+#include "CircuitRfExport.h"
 #include "ComponentPalette.h"
 #include "Editors.h"
 #include "FrequencyResponseDialog.h"
@@ -370,6 +371,9 @@ void MainWindow::buildActions()
 
     // Schematic to LTspice
     action(exportMenu, tr("LTspice Schematic..."), {}, "exportLtspice", [this] { exportLtspice(); });
+
+    // Netlist for circuitRF, with the Touchstone files it uses
+    action(exportMenu, tr("circuitRF Netlist..."), {}, "exportCircuitRf", [this] { exportCircuitRf(); });
 
     // --- Qucs-S submenu inside Export ---
     QMenu *qucsMenu = exportMenu->addMenu(tr("Qucs-&S"));
@@ -1460,7 +1464,7 @@ namespace {
 const char qucsClipboardVersion[] = RFDUDE_QUCS_S_VERSION;
 }
 
-void MainWindow::showQucsNotes(const std::vector<std::string>& warnings)
+void MainWindow::showExportNotes(const QString& title, const std::vector<std::string>& warnings)
 {
     QStringList notes;
     for (const auto& w : warnings) {
@@ -1468,7 +1472,52 @@ void MainWindow::showQucsNotes(const std::vector<std::string>& warnings)
         if (!notes.contains(note)) notes << note;
     }
     if (!notes.isEmpty())
-        QMessageBox::information(this, tr("Qucs-S export notes"), notes.join("\n\n"));
+        QMessageBox::information(this, title, notes.join("\n\n"));
+}
+
+void MainWindow::showQucsNotes(const std::vector<std::string>& warnings)
+{
+    showExportNotes(tr("Qucs-S export notes"), warnings);
+}
+
+void MainWindow::exportCircuitRf()
+{
+    QFileDialog dialog(this, tr("Export circuitRF netlist"), {}, tr("circuitRF netlist (*.cnl)"));
+    dialog.setAcceptMode(QFileDialog::AcceptSave);
+    dialog.setDefaultSuffix("cnl");
+    dialog.selectFile("smith-network.cnl");
+    if (dialog.exec() != QDialog::Accepted) return;
+    const auto path = dialog.selectedFiles().front();
+    try {
+        const auto result = circuitrf::netlist(document_, QFileInfo(path).completeBaseName().toStdString());
+        // The Touchstone files go next to the netlist. The dialog has already asked about the
+        // netlist itself, so only ask about the others.
+        const QDir folder = QFileInfo(path).absoluteDir();
+        QStringList existing;
+        for (const auto& file : result.files) {
+            const auto name = QString::fromStdString(file.name);
+            if (QFileInfo::exists(folder.filePath(name))) existing << name;
+        }
+        if (!existing.isEmpty()
+            && QMessageBox::question(this, tr("Replace files?"),
+                   tr("These files already exist in the folder and will be replaced:\n\n%1")
+                       .arg(existing.join('\n'))) != QMessageBox::Yes)
+            return;
+        const auto save = [](const QString& filePath, const std::string& text) {
+            const auto data = QByteArray::fromStdString(text);
+            QSaveFile file(filePath);
+            if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size() || !file.commit())
+                throw std::runtime_error(file.errorString().toStdString());
+        };
+        for (const auto& file : result.files) save(folder.filePath(QString::fromStdString(file.name)), file.text);
+        save(path, result.netlist);
+        statusBar()->showMessage(result.files.empty()
+            ? tr("Exported %1").arg(path)
+            : tr("Exported %1 and %n Touchstone file(s)", nullptr, static_cast<int>(result.files.size())).arg(path), 8000);
+        showExportNotes(tr("circuitRF export notes"), result.warnings);
+    } catch (const std::exception& e) {
+        QMessageBox::critical(this, tr("circuitRF export failed"), e.what());
+    }
 }
 
 void MainWindow::copyQucs()

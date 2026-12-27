@@ -74,8 +74,10 @@ private:
     void exportChart();
     void exportLtspice();
 
+    void exportCircuitRf();
     void exportQucs();
     void copyQucs();
+    void showExportNotes(const QString& title, const std::vector<std::string>& warnings);
     void showQucsNotes(const std::vector<std::string>& warnings);
 
     void showFrequencyResponse();
