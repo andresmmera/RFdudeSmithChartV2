@@ -74,13 +74,11 @@ private:
     void exportChart();
     void exportLtspice();
 
-    void exportCircuitRf();
-    void exportCircuitRfWorkspace();
-    void copyCircuitRf();
+    void copyCircuitRF();
     /// The circuitRF command-line tool (circuitrf): the one saved before, on the PATH or in
     /// ~/.local/bin. When there is none, asks the user to locate it and remembers the answer.
     /// Empty if the user declines.
-    QString locateCircuitRf();
+    QString locateCircuitRF();
     void exportQucs();
     void copyQucs();
     void showExportNotes(const QString& title, const std::vector<std::string>& warnings);
