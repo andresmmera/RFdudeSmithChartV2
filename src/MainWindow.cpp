@@ -24,6 +24,11 @@
 #include <QFileDialog>
 #include <QFile>
 #include <QFileInfo>
+#include <QTemporaryDir>
+#include <QStandardPaths>
+#include <QSettings>
+#include <QProcess>
+#include <QDateTime>
 #include <QHeaderView>
 #include <QLabel>
 #include <QKeyEvent>
@@ -63,6 +68,67 @@
 #endif
 
 namespace {
+/// Waiting for the command-line tool blocks the window for a moment, so say so.
+struct WaitCursor
+{
+    WaitCursor() { QGuiApplication::setOverrideCursor(Qt::WaitCursor); }
+    ~WaitCursor() { QGuiApplication::restoreOverrideCursor(); }
+};
+
+struct ToolResult
+{
+    bool ok = false;
+    QByteArray standardOutput;
+    QString error;  ///< What to tell the user when !ok.
+};
+
+/// Runs the circuitRF command-line tool. The program is started under the name it was found with:
+/// the tool tells its command-line mode from its graphical one by what it is asked to do, and a
+/// symbolic link must not be resolved away.
+ToolResult runCircuitRf(const QString& tool, const QStringList& arguments, const QString& folder)
+{
+    QProcess process;
+    process.setProgram(tool);
+    process.setArguments(arguments);
+    process.setWorkingDirectory(folder);
+    process.start();
+    if (!process.waitForStarted(10000))
+        return {false, {}, QObject::tr("Could not start %1: %2").arg(tool, process.errorString())};
+    if (!process.waitForFinished(120000)) {
+        process.kill();
+        return {false, {}, QObject::tr("circuitRF did not finish within two minutes.")};
+    }
+    // Each stream can be read only once.
+    const QByteArray standardOutput = process.readAllStandardOutput();
+    const QByteArray standardError = process.readAllStandardError();
+    if (process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0)
+        return {false, {}, QObject::tr("circuitrf %1 failed:\n\n%2")
+                               .arg(arguments.join(' '), QString::fromUtf8(standardError + standardOutput).trimmed())};
+    return {true, standardOutput, {}};
+}
+
+void writeFile(const QString& path, const std::string& text)
+{
+    const auto data = QByteArray::fromStdString(text);
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size() || !file.commit())
+        throw std::runtime_error(file.errorString().toStdString());
+}
+
+QString circuitRfToolPath()
+{
+    const auto usable = [](const QString& path) {
+        const QFileInfo info(path);
+        return info.isFile() && info.isExecutable();
+    };
+    const QString saved = QSettings().value("circuitrf/tool").toString();
+    if (!saved.isEmpty() && usable(saved)) return saved;
+    for (const QString& candidate : {QStandardPaths::findExecutable("circuitrf"),
+                                     QDir::home().filePath(".local/bin/circuitrf")})
+        if (!candidate.isEmpty() && usable(candidate)) return candidate;
+    return {};
+}
+
 /// Runs @p action and gives the keyboard focus back to the widget that had it, if the action
 /// moved it. Used by actions that are triggered while the user is tuning with the arrow keys.
 template <typename Action>
@@ -372,8 +438,11 @@ void MainWindow::buildActions()
     // Schematic to LTspice
     action(exportMenu, tr("LTspice Schematic..."), {}, "exportLtspice", [this] { exportLtspice(); });
 
-    // Netlist for circuitRF, with the Touchstone files it uses
-    action(exportMenu, tr("circuitRF Netlist..."), {}, "exportCircuitRf", [this] { exportCircuitRf(); });
+    // --- circuitRF submenu inside Export ---
+    QMenu *circuitRfMenu = exportMenu->addMenu(tr("circuit&RF"));
+    action(circuitRfMenu, tr("Create workspace..."), {}, "exportCircuitRfWorkspace", [this] { exportCircuitRfWorkspace(); });
+    action(circuitRfMenu, tr("Copy schematic to clipboard"), {}, "copyCircuitRf", [this] { copyCircuitRf(); });
+    action(circuitRfMenu, tr("Save netlist (.cnl)..."), {}, "exportCircuitRf", [this] { exportCircuitRf(); });
 
     // --- Qucs-S submenu inside Export ---
     QMenu *qucsMenu = exportMenu->addMenu(tr("Qucs-&S"));
@@ -1503,20 +1572,131 @@ void MainWindow::exportCircuitRf()
                    tr("These files already exist in the folder and will be replaced:\n\n%1")
                        .arg(existing.join('\n'))) != QMessageBox::Yes)
             return;
-        const auto save = [](const QString& filePath, const std::string& text) {
-            const auto data = QByteArray::fromStdString(text);
-            QSaveFile file(filePath);
-            if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size() || !file.commit())
-                throw std::runtime_error(file.errorString().toStdString());
-        };
-        for (const auto& file : result.files) save(folder.filePath(QString::fromStdString(file.name)), file.text);
-        save(path, result.netlist);
-        statusBar()->showMessage(result.files.empty()
+        for (const auto& file : result.files) writeFile(folder.filePath(QString::fromStdString(file.name)), file.text);
+        writeFile(path, result.netlist);
+        // circuitRF opens workspaces, not loose netlists, so say how to get a schematic.
+        const QString hint = tr("circuitRF cannot open a netlist directly: use Export > circuitRF > Create workspace.");
+        statusBar()->showMessage((result.files.empty()
             ? tr("Exported %1").arg(path)
-            : tr("Exported %1 and %n Touchstone file(s)", nullptr, static_cast<int>(result.files.size())).arg(path), 8000);
+            : tr("Exported %1 and %n Touchstone file(s)", nullptr, static_cast<int>(result.files.size())).arg(path))
+                + ". " + hint, 15000);
         showExportNotes(tr("circuitRF export notes"), result.warnings);
     } catch (const std::exception& e) {
         QMessageBox::critical(this, tr("circuitRF export failed"), e.what());
+    }
+}
+
+QString MainWindow::locateCircuitRf()
+{
+    if (const auto tool = circuitRfToolPath(); !tool.isEmpty()) return tool;
+    QMessageBox::information(this, tr("circuitRF command-line tool"),
+        tr("This needs the circuitRF command-line tool, `circuitrf`. circuitRF's installer puts it in "
+           "~/.local/bin. Choose it on the next screen; the choice is remembered."));
+    const QString path = QFileDialog::getOpenFileName(this, tr("Locate circuitrf"), QDir::homePath());
+    if (path.isEmpty()) return {};
+    QSettings().setValue("circuitrf/tool", path);
+    return path;
+}
+
+void MainWindow::exportCircuitRfWorkspace()
+{
+    const QString tool = locateCircuitRf();
+    if (tool.isEmpty()) return;
+    // The tool creates the workspace folder itself, so the name typed here must be a new one.
+    const QString folder = QFileDialog::getSaveFileName(this, tr("New circuitRF workspace folder"),
+                                                        QDir::home().filePath("smith-match"));
+    if (folder.isEmpty()) return;
+    if (QFileInfo::exists(folder)) {
+        QMessageBox::warning(this, tr("circuitRF workspace"),
+                             tr("%1 already exists. Type a name for a new folder.").arg(folder));
+        return;
+    }
+    const QString cell = "Match";
+    try {
+        const auto result = circuitrf::netlist(document_, "match");
+        const WaitCursor wait;
+        const QString parent = QFileInfo(folder).absolutePath();
+        QDir().mkpath(parent);
+        const auto step = [&](const QStringList& arguments, const QString& where) {
+            const auto done = runCircuitRf(tool, arguments, where);
+            if (!done.ok) throw std::runtime_error(done.error.toStdString());
+        };
+        step({"new", "workspace", folder, "--tech", "none"}, parent);
+        step({"new", "cell", folder, cell, "--views", "schematic"}, parent);
+        // The netlist is drawn into the cell's schematic. The Touchstone files stay beside it, which
+        // is where the drawing looks for them.
+        const QString schematic = QDir(folder).filePath(cell + "/schematic");
+        for (const auto& file : result.files) writeFile(QDir(schematic).filePath(QString::fromStdString(file.name)), file.text);
+        writeFile(QDir(schematic).filePath("match.cnl"), result.netlist);
+        step({"netlist", "match.cnl", "--to-schematic", "-o", cell + ".csch"}, schematic);
+        QFile::remove(QDir(schematic).filePath("match.cnl"));
+        step({"check", cell + ".csch"}, schematic);
+        statusBar()->showMessage(tr("Created the circuitRF workspace %1").arg(folder), 8000);
+        auto notes = result.warnings;
+        notes.push_back(tr("Created the circuitRF workspace %1.\n\nIn circuitRF, open that folder as a workspace "
+                           "and open the schematic of the cell %2. The S-parameter analysis is already in it.")
+                            .arg(folder, cell).toStdString());
+        showExportNotes(tr("circuitRF workspace"), notes);
+    } catch (const std::exception& e) {
+        QMessageBox::critical(this, tr("circuitRF workspace failed"), e.what());
+    }
+}
+
+void MainWindow::copyCircuitRf()
+{
+    const QString tool = locateCircuitRf();
+    if (tool.isEmpty()) return;
+    try {
+        const auto result = circuitrf::netlist(document_, "match");
+        const WaitCursor wait;
+        QTemporaryDir temporary;
+        if (!temporary.isValid()) throw std::runtime_error("Could not create a temporary folder.");
+        for (const auto& file : result.files) writeFile(temporary.filePath(QString::fromStdString(file.name)), file.text);
+        writeFile(temporary.filePath("match.cnl"), result.netlist);
+        const auto drawn = runCircuitRf(tool, {"netlist", "match.cnl", "--to-schematic"}, temporary.path());
+        if (!drawn.ok) throw std::runtime_error(drawn.error.toStdString());
+        QJsonParseError parseError;
+        const auto parsed = QJsonDocument::fromJson(drawn.standardOutput, &parseError);
+        if (!parsed.isObject()) throw std::runtime_error(("circuitRF returned an unexpected schematic: " + parseError.errorString()).toStdString());
+
+        // A pasted part keeps pointing at its Touchstone file, but it lands in another folder than
+        // the one it was drawn for. Keep the files where they stay, and refer to them by full path.
+        QString filesFolder;
+        if (!result.files.empty()) {
+            filesFolder = QDir(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation))
+                              .filePath("circuitrf/" + QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss-zzz"));
+            QDir().mkpath(filesFolder);
+            for (const auto& file : result.files) writeFile(QDir(filesFolder).filePath(QString::fromStdString(file.name)), file.text);
+        }
+        auto root = parsed.object();
+        auto components = root.value("Components").toArray();
+        for (int c = 0; c < components.size(); ++c) {
+            auto component = components[c].toObject();
+            auto parameters = component.value("Parameters").toArray();
+            for (int p = 0; p < parameters.size(); ++p) {
+                auto parameter = parameters[p].toObject();
+                if (parameter.value("Name").toString() != "File") continue;
+                QString name = parameter.value("Expression").toString();
+                name.remove('"');
+                parameter["Expression"] = "\"" + QDir::fromNativeSeparators(QDir(filesFolder).filePath(QFileInfo(name).fileName())) + "\"";
+                parameters[p] = parameter;
+            }
+            component["Parameters"] = parameters;
+            components[c] = component;
+        }
+        root["Components"] = components;
+        // circuitRF reads its own clipboard format first and plain text after it, and a schematic
+        // in text form is exactly what its paste expects.
+        QGuiApplication::clipboard()->setText(QString::fromUtf8(QJsonDocument(root).toJson(QJsonDocument::Compact)));
+        statusBar()->showMessage(tr("Copied for circuitRF. In a circuitRF schematic choose Edit > Paste, then click to place it."), 12000);
+        auto notes = result.warnings;
+        notes.push_back("The clipboard carries the circuit but not its analysis: add an S-parameter analysis in circuitRF "
+                        "before simulating, or use Create workspace to get one with the analysis.");
+        if (!filesFolder.isEmpty())
+            notes.push_back(tr("The Touchstone files used by the circuit are kept in %1.").arg(filesFolder).toStdString());
+        showExportNotes(tr("circuitRF copy notes"), notes);
+    } catch (const std::exception& e) {
+        QMessageBox::critical(this, tr("circuitRF copy failed"), e.what());
     }
 }
 
