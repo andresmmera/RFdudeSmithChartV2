@@ -1629,8 +1629,8 @@ void MainWindow::copyCircuitRF()
         QGuiApplication::clipboard()->setText(QString::fromUtf8(QJsonDocument(root).toJson(QJsonDocument::Compact)));
         statusBar()->showMessage(tr("Copied for circuitRF. In a circuitRF schematic choose Edit > Paste, then click to place it."), 12000);
         auto notes = result.warnings;
-        notes.push_back("The clipboard carries the circuit but not its analysis: add an S-parameter analysis in circuitRF "
-                        "before simulating, or use Create workspace to get one with the analysis.");
+        notes.push_back("IMPORTANT!\nIn order to successfully copy the circuit, you must have a circuitRF workspace opened at this point.\n"
+                        "The clipboard carries the circuit, it does not include the analysis settings.");
         if (!filesFolder.isEmpty())
             notes.push_back(tr("The Touchstone files used by the circuit are kept in %1.").arg(filesFolder).toStdString());
         showExportNotes(tr("circuitRF copy notes"), notes);

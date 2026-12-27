@@ -14,11 +14,11 @@
 namespace circuitrf {
 namespace {
 
-std::string number(double value)
+std::string number(double value, int decimals = 2)
 {
     std::ostringstream out;
     out.imbue(std::locale::classic());
-    out << std::setprecision(15) << value;
+    out << std::setprecision(decimals) << value;
     return out.str();
 }
 
@@ -38,7 +38,7 @@ std::string oneLine(std::string text)
 
 }
 
-Export netlist(const rf::Document& document, const std::string& baseName)
+Export netlist(const rf::Document& document, const std::string& baseName, int decimals)
 {
     using namespace rf;
     Export result;
@@ -52,7 +52,7 @@ Export netlist(const rf::Document& document, const std::string& baseName)
 
     out << "; Matching network exported from RFdude Smith Chart: " << oneLine(document.title) << "\n";
     out << "; The goal side is port 1; the components follow from the goal toward the load.\n";
-    out << "Port:P1 g 0 Num=1 Z=" << number(port) << " Ohm\n";
+    out << "Port:P1 g 0 Num=1 Z=" << number(port, decimals) << " Ohm\n";
 
     std::string net = "g";
     int nets = 0;
@@ -63,7 +63,7 @@ Export netlist(const rf::Document& document, const std::string& baseName)
         const std::string id = std::to_string(index);
         if (isTransmissionLine(c.kind)) {
             const auto line = lineParameters(c);
-            std::string text = " Z=" + number(line.impedanceOhms) + " Ohm E=" + number(line.lengthDegrees)
+            std::string text = " Z=" + number(line.impedanceOhms, decimals) + " Ohm E=" + number(line.lengthDegrees, decimals)
                                + " deg F=" + number(c.referenceMHz / 1000) + " GHz";
             if (line.attenuationNepers > 0) {  // total dB at F, growing with frequency, as in this program
                 text += " A=" + number(line.attenuationNepers * 8.685889638065035) + " dB";
@@ -84,7 +84,7 @@ Export netlist(const rf::Document& document, const std::string& baseName)
         if (c.kind == Kind::Transformer) {
             // The primary faces the goal, and V(primary) = N * V(secondary) with N the turns ratio.
             const auto next = newNet();
-            out << "Transformer:TR" << id << " " << net << " 0 " << next << " 0 N=" << number(c.turnsRatio) << "\n";
+            out << "Transformer:TR" << id << " " << net << " 0 " << next << " 0 N=" << number(c.turnsRatio, decimals) << "\n";
             net = next;
             continue;
         }
@@ -103,13 +103,13 @@ Export netlist(const rf::Document& document, const std::string& baseName)
         std::string type;
         std::string values;
         switch (c.kind) {
-        case Kind::Resistor: type = "R"; values = "R=" + number(c.resistance) + " Ohm"; break;
-        case Kind::Inductor: type = "L"; values = "L=" + number(c.inductanceNh) + " nH"; break;
-        case Kind::Capacitor: type = "C"; values = "C=" + number(c.capacitancePf) + " pF"; break;
+        case Kind::Resistor: type = "R"; values = "R=" + number(c.resistance, decimals) + " Ohm"; break;
+        case Kind::Inductor: type = "L"; values = "L=" + number(c.inductanceNh, decimals) + " nH"; break;
+        case Kind::Capacitor: type = "C"; values = "C=" + number(c.capacitancePf, decimals) + " pF"; break;
         default:
             type = c.kind == Kind::SeriesRlc ? "SRLC" : "PRLC";
-            values = "R=" + number(c.resistance) + " Ohm L=" + number(c.inductanceNh)
-                     + " nH C=" + number(c.capacitancePf) + " pF";
+            values = "R=" + number(c.resistance, decimals) + " Ohm L=" + number(c.inductanceNh, decimals)
+                     + " nH C=" + number(c.capacitancePf, decimals) + " pF";
         }
         if (c.connection == Connection::Shunt) {
             out << type << ":" << type << id << " " << net << " 0 " << values << "\n";
@@ -136,7 +136,7 @@ Export netlist(const rf::Document& document, const std::string& baseName)
         const Complex z = document.startOhms;
         if (z.real() < 0) throw std::invalid_argument("The starting resistance must not be negative.");
         if (z.imag() == 0 && z.real() > 0) {
-            out << "Port:P2 " << net << " 0 Num=2 Z=" << number(z.real()) << " Ohm\n";
+            out << "Port:P2 " << net << " 0 Num=2 Z=" << number(z.real(), decimals) << " Ohm\n";
         } else {
             const std::string file = base + "_load.s1p";
             result.files.push_back({file, constantReflection(z)});

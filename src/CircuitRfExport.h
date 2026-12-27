@@ -50,6 +50,6 @@ struct Export
 /// (`<base>_load.s1p`, `<base>_block<N>.s2p`).
 /// @throws std::invalid_argument For a negative starting resistance, or an imported block that is
 /// not in series.
-Export netlist(const rf::Document& document, const std::string& baseName);
+Export netlist(const rf::Document& document, const std::string& baseName, int decimals = 2);
 
 }
