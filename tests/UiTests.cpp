@@ -80,10 +80,10 @@ class UiTests final : public QObject
 private slots:
     void updateActionAndVersion()
     {
-        QCoreApplication::setApplicationVersion("0.1.1");
+        QCoreApplication::setApplicationVersion("0.2.0");
         MainWindow window;
         QVERIFY(action(window, "checkForUpdates"));
-        QCOMPARE(QCoreApplication::applicationVersion(), QString("0.1.1"));
+        QCOMPARE(QCoreApplication::applicationVersion(), QString("0.2.0"));
     }
 
     void applicationIconResource()

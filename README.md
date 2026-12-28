@@ -1,5 +1,7 @@
 # RFdude Smith Chart V2
 
+**[Download the latest and previous releases](https://github.com/llascari/RFdudeSmithChartV2/releases)**
+
 **Free, unsupported software, provided as-is.** I do not plan to maintain this
 project, respond to feedback or support requests, or accept pull requests in general.
 There may be exceptions....
@@ -17,6 +19,9 @@ substantial code, testing, and documentation contributions, under Lance's
 direction and review. The V2 project is a new implementation; the original
 application's source code is not included. Copilot is an AI tool, not a project
 maintainer or copyright holder.
+Andres [andresmmera](https://github.com/andresmmera) made significant
+contributions to the V2 implementation, including circuit export,
+optimization, and synthesis work.
 
 **Status: initial prototype; not full legacy feature parity.** The original
 RFdude Smith Chart V2 code and supplied legacy `.lls` examples are licensed
@@ -632,7 +637,7 @@ Linux distribution.
 Bundled Linux installs keep the executable, `qt.conf`, Qt libraries, plugins,
 and translations under `lib/rfdudesmithchartv2` relative to the install prefix.
 Only a shell launcher is installed in `bin`; no shared `bin/qt.conf` or global
-Qt libraries/plugins are installed. Debian revision `0.1.1-1` supersedes the
+Qt libraries/plugins are installed. Debian revision `0.2.0-1` supersedes the
 unsafe original `0.1.0` package. Validate the finished package without installing
 it using `python3 tools/check_linux_package.py build/packages/*.deb` (requires
 `xvfb-run`, `xauth`, and the package's host library dependencies).

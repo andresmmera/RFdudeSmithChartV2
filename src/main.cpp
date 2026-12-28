@@ -12,7 +12,7 @@ int main(int argc, char* argv[])
 #ifdef RFDUDE_APP_VERSION
         RFDUDE_APP_VERSION
 #else
-        "0.1.1"
+        "0.2.0"
 #endif
     );
     QCoreApplication::setOrganizationName("RFdude");
