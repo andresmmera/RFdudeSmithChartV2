@@ -104,4 +104,19 @@ bool buildTagIsNewer(std::string_view candidateTag, std::string_view currentTag)
     return candidate->attempt > current->attempt;
 }
 
+bool sameVersionBuildIsNewer(std::string_view candidateTag, bool candidatePrerelease,
+    std::string_view candidatePublishedAt, std::string_view currentTag,
+    std::string_view currentReleasePublishedAt)
+{
+    if (buildTagIsNewer(candidateTag, currentTag)) return true;
+    if (!candidatePrerelease || !parseBuildTag(candidateTag) || parseBuildTag(currentTag))
+        return false;
+    // Installed from a stable release: CI builds of the same version are only
+    // newer if they were published after that release.
+    if (parseReleaseVersion(currentTag))
+        return !currentReleasePublishedAt.empty() && !candidatePublishedAt.empty()
+            && candidatePublishedAt > currentReleasePublishedAt;
+    return true;
+}
+
 }

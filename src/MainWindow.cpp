@@ -324,6 +324,14 @@ void MainWindow::checkForUpdates()
         const QString current = QCoreApplication::applicationVersion();
         const QString currentBuildTag = QString::fromLatin1(RFDUDE_BUILD_TAG);
         const auto currentVersion = rf::parseReleaseVersion(current.toStdString());
+        QString currentReleasePublishedAt;
+        for (const auto& value : json.array()) {
+            const auto release = value.toObject();
+            if (release.value("tag_name").toString() == currentBuildTag) {
+                currentReleasePublishedAt = release.value("published_at").toString();
+                break;
+            }
+        }
         for (const auto& value : json.array()) {
             if (!value.isObject()) continue;
             const auto candidate = value.toObject();
@@ -353,13 +361,10 @@ void MainWindow::checkForUpdates()
                 && candidateVersion->major == currentVersion->major
                 && candidateVersion->minor == currentVersion->minor
                 && candidateVersion->patch == currentVersion->patch) {
-                if (rf::buildTagIsNewer(candidateTag.toStdString(), currentBuildTag.toStdString())) {
-                    newer = true;
-                } else if (candidatePrerelease
-                           && rf::parseBuildTag(candidateTag.toStdString())
-                           && !rf::parseBuildTag(currentBuildTag.toStdString())) {
-                    newer = true;
-                }
+                newer = rf::sameVersionBuildIsNewer(candidateTag.toStdString(),
+                    candidatePrerelease,
+                    candidate.value("published_at").toString().toStdString(),
+                    currentBuildTag.toStdString(), currentReleasePublishedAt.toStdString());
             }
             if (newer)
                 newerReleases.push_back({candidateTag, candidateName, candidateUrl, candidatePrerelease});
