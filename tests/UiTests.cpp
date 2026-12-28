@@ -118,6 +118,8 @@ private slots:
         QVERIFY(aboutText.contains("Pozar"));
         QVERIFY(aboutText.contains("IBIS Open Forum"));
         QVERIFY(aboutText.contains("doi.org"));
+        QVERIFY(aboutText.contains("andresmmera"));
+        QVERIFY(aboutText.contains("github.com/andresmmera"));
     }
 
     void touchstoneImportAndCombinedPng()
