@@ -1586,7 +1586,7 @@ void MainWindow::copyCircuitRF()
     const QString tool = locateCircuitRF();
     if (tool.isEmpty()) return;
     try {
-        const auto result = circuitrf::netlist(document_, "match");
+        const auto result = circuitrf::netlist(document_, "match", document_.decimalPlaces);
         const WaitCursor wait;
         QTemporaryDir temporary;
         if (!temporary.isValid()) throw std::runtime_error("Could not create a temporary folder.");
@@ -1642,7 +1642,7 @@ void MainWindow::copyCircuitRF()
 void MainWindow::copyQucs()
 {
     try {
-        const auto result = qucs::clipboard(document_, qucsClipboardVersion);
+        const auto result = qucs::clipboard(document_, qucsClipboardVersion, document_.decimalPlaces);
         QGuiApplication::clipboard()->setText(QString::fromStdString(result.text));
         statusBar()->showMessage(
             tr("Copied for Qucs-S %1. In Qucs-S choose Edit > Paste, then click to place it. "
@@ -1664,7 +1664,8 @@ void MainWindow::exportQucs()
     const auto path = dialog.selectedFiles().front();
     try {
         const auto result = qucs::schematic(
-            document_, QFileInfo(path).completeBaseName().toStdString());
+            document_, QFileInfo(path).completeBaseName().toStdString(), qucs::defaultFileVersion,
+            document_.decimalPlaces);
         const auto data = QByteArray::fromStdString(result.text);
         QSaveFile file(path);
         if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size() || !file.commit())

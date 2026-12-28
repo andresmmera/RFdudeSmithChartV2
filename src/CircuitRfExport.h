@@ -31,8 +31,14 @@ struct Export
 
 /// @brief The test bench of the terminated S11 view: a port on the goal side, the network, and
 /// the load, followed by an S-parameter analysis over the response sweep of the document.
-/// @details Component values are written with 15 significant digits, so the simulation agrees
-/// with this program's own calculation to rounding error.
+/// @details Element values (R, L, C, line impedance and electrical length, turns ratio, and the
+/// port and load impedances) are written with at most `decimals` places in the units the program
+/// shows (ohm, nH, pF, degrees), trailing zeros removed, as the Qucs-S export does. The caller
+/// passes the document's setting (Document::decimalPlaces). A negative `decimals` keeps 15
+/// significant digits, so that the simulation agrees with this program's own calculation to
+/// rounding error. A value that would round to zero keeps 3 significant digits instead, because
+/// a component of zero is not valid. The reference frequency, the line loss, the sweep and
+/// Touchstone data are never rounded.
 ///
 /// - The source port has the port impedance of the response view (the chart reference
 ///   impedance when the response has not been configured).
@@ -50,6 +56,6 @@ struct Export
 /// (`<base>_load.s1p`, `<base>_block<N>.s2p`).
 /// @throws std::invalid_argument For a negative starting resistance, or an imported block that is
 /// not in series.
-Export netlist(const rf::Document& document, const std::string& baseName, int decimals = 2);
+Export netlist(const rf::Document& document, const std::string& baseName, int decimals);
 
 }

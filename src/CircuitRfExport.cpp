@@ -14,13 +14,34 @@
 namespace circuitrf {
 namespace {
 
-std::string number(double value, int decimals = 2)
+/// Significant digits, without trailing zeros.
+std::string significant(double value, int digits)
 {
     std::ostringstream out;
     out.imbue(std::locale::classic());
-    out << std::setprecision(decimals) << value;
+    out << std::setprecision(digits) << value;
     return out.str();
 }
+
+/// Fixed-point text with at most `decimals` places and no trailing zeros ("3.50" -> "3.5").
+/// A negative `decimals` keeps full precision. Never turns a non-zero value into zero.
+std::string number(double value, int decimals)
+{
+    if (decimals < 0) return significant(value, 15);
+    std::ostringstream out;
+    out.imbue(std::locale::classic());
+    out << std::fixed << std::setprecision(decimals) << value;
+    auto text = out.str();
+    if (text.find('.') != std::string::npos) {
+        while (text.back() == '0') text.pop_back();
+        if (text.back() == '.') text.pop_back();
+    }
+    if (text == "-0") text = "0";
+    return text == "0" && value != 0 ? significant(value, 3) : text;
+}
+
+/// A value that is not rounded: a frequency, a loss, or a number that is only a convention.
+std::string exact(double value) { return significant(value, 15); }
 
 /// File names must not need quoting inside the netlist.
 std::string fileSafe(std::string name)
@@ -64,9 +85,9 @@ Export netlist(const rf::Document& document, const std::string& baseName, int de
         if (isTransmissionLine(c.kind)) {
             const auto line = lineParameters(c);
             std::string text = " Z=" + number(line.impedanceOhms, decimals) + " Ohm E=" + number(line.lengthDegrees, decimals)
-                               + " deg F=" + number(c.referenceMHz / 1000) + " GHz";
+                               + " deg F=" + exact(c.referenceMHz / 1000) + " GHz";
             if (line.attenuationNepers > 0) {  // total dB at F, growing with frequency, as in this program
-                text += " A=" + number(line.attenuationNepers * 8.685889638065035) + " dB";
+                text += " A=" + exact(line.attenuationNepers * 8.685889638065035) + " dB";
                 lossy = true;
             }
             if (c.kind != Kind::Line) distributed = true;
@@ -121,6 +142,8 @@ Export netlist(const rf::Document& document, const std::string& baseName, int de
     }
 
     // The load.
+    // The impedance is rounded like the other values, so the circuit is the one that is shown.
+    const auto shown = [&](double value) { return std::stod(number(value, decimals)); };
     const auto constantReflection = [&](const Complex& z) {
         const Complex gamma = (z - port) / (z + port);
         const SParameters s{gamma, 0, 0, 0};
@@ -133,7 +156,7 @@ Export netlist(const rf::Document& document, const std::string& baseName, int de
         out << "SnP:LOAD " << net << " NumPorts=1 File=\"" << file
             << "\" InterpMode=\"Linear\" InterpDomain=\"RI\"\n";
     } else {
-        const Complex z = document.startOhms;
+        const Complex z{shown(document.startOhms.real()), shown(document.startOhms.imag())};
         if (z.real() < 0) throw std::invalid_argument("The starting resistance must not be negative.");
         if (z.imag() == 0 && z.real() > 0) {
             out << "Port:P2 " << net << " 0 Num=2 Z=" << number(z.real(), decimals) << " Ohm\n";
@@ -165,7 +188,7 @@ Export netlist(const rf::Document& document, const std::string& baseName, int de
         points = 1;
         logarithmic = false;
     }
-    out << "analysis SP1 type=sparam start=" << number(start) << " stop=" << number(stop)
+    out << "analysis SP1 type=sparam start=" << exact(start) << " stop=" << exact(stop)
         << " npts=" << points << (logarithmic ? " log" : "") << " Unit=MHz\n";
 
     if (distributed)
