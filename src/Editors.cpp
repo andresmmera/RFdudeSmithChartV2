@@ -9,6 +9,9 @@
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
+#include <QFile>
+#include <QFileDialog>
+#include <QFileInfo>
 #include <QFormLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
@@ -144,6 +147,24 @@ QString measuredDescription(const rf::TouchstoneData& data)
              QString::number(data.samples.front().frequencyMHz, 'g', 7),
              QString::number(data.samples.back().frequencyMHz, 'g', 7))
         .arg(data.samples.size());
+}
+
+rf::TouchstoneData readTouchstoneFile(const QString& path, int ports)
+{
+    const auto suffix = QFileInfo(path).suffix().toLower();
+    if (suffix != (ports == 1 ? "s1p" : "s2p"))
+        throw std::invalid_argument(ports == 1 ? "Choose a one-port Touchstone .s1p file."
+                                               : "Choose a two-port Touchstone .s2p file.");
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        throw std::runtime_error(file.errorString().toStdString());
+    if (file.size() > 16 * 1024 * 1024)
+        throw std::invalid_argument("Touchstone files must be at most 16 MiB.");
+    const auto bytes = file.readAll();
+    if (file.error() != QFileDevice::NoError)
+        throw std::runtime_error(file.errorString().toStdString());
+    return rf::parseTouchstone(std::string_view(bytes.constData(), bytes.size()), ports,
+                               QFileInfo(path).fileName().toStdString());
 }
 
 static QString componentDescriptionBase(const rf::Component& c, int decimals)
@@ -533,20 +554,55 @@ std::optional<rf::Document> editSettings(QWidget* parent, const rf::Document& or
                                  && original.referenceOverlayVisible);
     referenceOverlay->setEnabled(original.referenceOverlay.has_value());
     form->addRow(referenceOverlay);
+    // The starting load can come from a one-port Touchstone file. Choosing a file here does what
+    // importing it from the File menu does; the samples are embedded in the project.
+    form = section(leftColumn, "Imported load (S1P)");
+    std::optional<rf::TouchstoneData> imported = original.measuredLoad;
+    bool newLoad = false;  // a file was chosen in this dialog
+    auto* loadFile = new QLabel;
+    loadFile->setObjectName("loadFileLabel");
+    loadFile->setWordWrap(true);
+    loadFile->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    form->addRow(loadFile);
+    auto* chooseLoad = new QPushButton("Choose S1P file…");
+    chooseLoad->setObjectName("chooseLoadFile");
+    chooseLoad->setAutoDefault(false);
+    chooseLoad->setToolTip("Use the impedance in a one-port Touchstone (.s1p) file as the starting load. "
+                           "The samples are stored in the project, so the file is not needed afterwards.");
+    form->addRow(chooseLoad);
+    auto* measuredLoad = new QCheckBox("Use imported one-port load");
+    measuredLoad->setObjectName("useMeasuredLoad");
+    measuredLoad->setChecked(imported.has_value());
+    measuredLoad->setEnabled(imported.has_value());
+    form->addRow(measuredLoad);
+    const auto showLoadFile = [&] {
+        loadFile->setText(imported ? measuredDescription(*imported) : QString("No S1P file chosen."));
+    };
+    showLoadFile();
     form = section(leftColumn, "Load and goal impedance");
     auto* startR = field(form, "Starting resistance (Ω)", original.startOhms.real(), "startR", decimals, 0);
     auto* startX = field(form, "Starting reactance (Ω)", original.startOhms.imag(), "startX", decimals, -1e12);
-    auto* measuredLoad = new QCheckBox("Use imported one-port load");
-    measuredLoad->setObjectName("useMeasuredLoad");
-    measuredLoad->setChecked(original.measuredLoad.has_value());
-    measuredLoad->setEnabled(original.measuredLoad.has_value());
-    form->addRow(measuredLoad);
     const auto loadState = [=] {
         startR->setEnabled(!measuredLoad->isChecked());
         startX->setEnabled(!measuredLoad->isChecked());
     };
     QObject::connect(measuredLoad, &QCheckBox::toggled, &dialog, loadState);
     loadState();
+    QObject::connect(chooseLoad, &QPushButton::clicked, &dialog, [&, loadState] {
+        const QString path = QFileDialog::getOpenFileName(&dialog, "Choose a one-port Touchstone load",
+            QString(), "Touchstone one-port files (*.s1p);;All files (*)");
+        if (path.isEmpty()) return;
+        try {
+            imported = readTouchstoneFile(path, 1);
+            newLoad = true;
+            measuredLoad->setEnabled(true);
+            measuredLoad->setChecked(true);
+            showLoadFile();
+            loadState();
+        } catch (const std::exception& e) {
+            QMessageBox::warning(&dialog, "Cannot import load", e.what());
+        }
+    });
     auto* goalR = field(form, "Goal resistance (Ω)", original.goalOhms.real(), "goalR", decimals);
     auto* goalX = field(form, "Goal reactance (Ω)", original.goalOhms.imag(), "goalX", decimals, -1e12);
     form = section(leftColumn, "Tuning and frequency presets");
@@ -640,12 +696,20 @@ std::optional<rf::Document> editSettings(QWidget* parent, const rf::Document& or
     auto result = original;
     QObject::connect(box, &QDialogButtonBox::accepted, &dialog, [&] {
         result.title = title->text().toStdString();
-        result.frequencyMHz = rf::clampMeasuredFrequency(original, frequency->value());
         result.referenceOhms = fieldValue(z0, original.referenceOhms);
         result.startOhms = {fieldValue(startR, original.startOhms.real()),
                             fieldValue(startX, original.startOhms.imag())};
-        if (!measuredLoad->isChecked()) result.measuredLoad.reset();
-        result.frequencyMHz = rf::clampMeasuredFrequency(result, result.frequencyMHz);
+        // The load: none, the one the document already had, or the file chosen here, which also
+        // sets the response sweep as the File-menu import does.
+        if (measuredLoad->isChecked()) result.measuredLoad = imported;
+        else result.measuredLoad.reset();
+        try {
+            if (newLoad && measuredLoad->isChecked() && imported) rf::setMeasuredLoad(result, *imported);
+            result.frequencyMHz = rf::clampMeasuredFrequency(result, frequency->value());
+        } catch (const std::exception& e) {
+            QMessageBox::warning(&dialog, "Invalid network", e.what());
+            return;
+        }
         result.goalOhms = {fieldValue(goalR, original.goalOhms.real()),
                            fieldValue(goalX, original.goalOhms.imag())};
         result.tunePercent = fieldValue(step, original.tunePercent);

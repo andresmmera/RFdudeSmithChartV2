@@ -31,3 +31,8 @@ std::optional<rf::Document> editSettings(QWidget* parent, const rf::Document& do
 /// @param decimals Maximum decimal places for values (trailing zeros trimmed); negative keeps full precision.
 QString componentDescription(const rf::Component& component, int decimals = -1);
 QString measuredDescription(const rf::TouchstoneData& data);
+
+/// @brief Reads and parses a Touchstone file of at most 16 MiB.
+/// @param ports 1 for an .s1p file, 2 for an .s2p file; the suffix must match.
+/// @throws std::exception With a message fit to show to the user.
+rf::TouchstoneData readTouchstoneFile(const QString& path, int ports);

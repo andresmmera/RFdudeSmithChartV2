@@ -86,6 +86,8 @@ add_library(rfui
     src/LtspiceExport.h
     src/QucsExport.cpp
     src/QucsExport.h
+    src/CircuitRfExport.cpp
+    src/CircuitRfExport.h
     src/SynthesisDialogs.cpp
     src/SynthesisDialogs.h
     src/MainWindow.cpp
