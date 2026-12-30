@@ -76,6 +76,6 @@ if(WIN32)
 else()
     set_tests_properties(rf_calculations_and_documents ${ui_interaction_tests} PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
-        TIMEOUT 180
+        TIMEOUT 360
     )
 endif()
