@@ -1,6 +1,10 @@
 #include "Synthesis.h"
+#include "Touchstone.h"
 
 #include <algorithm>
+#include <array>
+#include <limits>
+#include <random>
 #include <cmath>
 #include <cstdio>
 #include <numbers>
@@ -490,6 +494,10 @@ Document synthesizeMatch(const MatchSpecification& s)
         throw std::invalid_argument("Unknown matching topology.");
     if (usesSections(s.type) && (s.sections < 1 || s.sections > 10))
         throw std::invalid_argument("MatchMe requires between 1 and 10 sections.");
+    if (!s.highPassSections.empty()
+        && ((s.type != MatchType::LowPass && s.type != MatchType::HighPass)
+            || s.highPassSections.size() != static_cast<std::size_t>(s.sections)))
+        throw std::invalid_argument("A mixed ladder needs one band per section of a lumped ladder.");
     Document document;
     document.startOhms = s.startOhms;
     document.goalOhms = s.goalOhms;
@@ -499,7 +507,8 @@ Document synthesizeMatch(const MatchSpecification& s)
     if (s.startOhms.real() <= 0)
         throw std::invalid_argument("MatchMe requires positive starting resistance; an ideal short or purely reactive impedance cannot be losslessly matched to positive resistance.");
     document.title = std::string("MatchMe: ")
-                     + (s.type == MatchType::LowPass ? "lumped low-pass"
+                     + (!s.highPassSections.empty() ? "lumped mixed low-pass / high-pass"
+                        : s.type == MatchType::LowPass ? "lumped low-pass"
                         : s.type == MatchType::HighPass ? "lumped high-pass"
                         : s.type == MatchType::QuarterWave ? "quarter-wave transformer"
                         : s.type == MatchType::Pi ? "pi network"
@@ -582,7 +591,12 @@ Document synthesizeMatch(const MatchSpecification& s)
                 c.lineOhms = weighted ? weightedZ[i] : std::sqrt(r1) * std::sqrt(r2);
                 ladder.push_back(c);
             } else {
-                const bool lowPass = s.type == MatchType::LowPass;
+                // Mixed ladders list the sections from the start side, which is the generation
+                // order unless the ladder is reversed below.
+                const std::size_t position = startR > s.goalOhms.real()
+                    ? static_cast<std::size_t>(s.sections - 1 - i) : static_cast<std::size_t>(i);
+                const bool lowPass = s.highPassSections.empty() ? s.type == MatchType::LowPass
+                                                                : !s.highPassSections[position];
                 auto series = defaultComponent(lowPass ? Kind::Inductor : Kind::Capacitor,
                                                s.frequencyMHz, s.referenceOhms);
                 auto shunt = defaultComponent(lowPass ? Kind::Capacitor : Kind::Inductor,
@@ -674,4 +688,690 @@ Document synthesizeFilter(const FilterSpecification& s)
     finish(document);
     return document;
 }
+
+// ---------------------------------------------------------------------------------------------
+// Optimization of a given network against the response limits.
+// ---------------------------------------------------------------------------------------------
+namespace {
+
+/// One adjustable component value, mapped to the unit interval [0, 1] for the search.
+struct Parameter
+{
+    std::size_t component;
+    double Component::* field;
+    double low;
+    double high;
+    bool logarithmic;
+
+    double value(double u) const
+    {
+        u = std::clamp(u, 0.0, 1.0);
+        return logarithmic ? low * std::pow(high / low, u) : low + (high - low) * u;
+    }
+    double unit(double v) const
+    {
+        const double u = logarithmic ? std::log(v / low) / std::log(high / low)
+                                     : (v - low) / (high - low);
+        return std::clamp(u, 0.0, 1.0);
+    }
+};
+
+void addParameter(std::vector<Parameter>& list, std::size_t component, double Component::* field,
+                  double initial, double low, double high, bool logarithmic)
+{
+    // The initial value is always inside the range, so the search starts from the user's network.
+    low = std::min(low, initial);
+    high = std::max(high, initial);
+    if (!(low > 0 || !logarithmic) || !(high > low) || !std::isfinite(low) || !std::isfinite(high))
+        return;
+    list.push_back({component, field, low, high, logarithmic});
+}
+
+std::vector<Parameter> collectParameters(const std::vector<Component>& components,
+                                         const OptimizationSettings& s)
+{
+    std::vector<Parameter> list;
+    const double factor = std::max(s.rangeFactor, 1.01);
+    const double impedanceFactor = std::sqrt(factor);
+    for (std::size_t i = 0; i < components.size(); ++i) {
+        const auto& c = components[i];
+        const auto logRange = [&](double Component::* field, double f) {
+            const double v = c.*field;
+            addParameter(list, i, field, v, v / f, v * f, true);
+        };
+        switch (c.kind) {
+        case Kind::Resistor:
+            if (s.resistors) logRange(&Component::resistance, factor);
+            break;
+        case Kind::Capacitor: logRange(&Component::capacitancePf, factor); break;
+        case Kind::Inductor: logRange(&Component::inductanceNh, factor); break;
+        case Kind::SeriesRlc:
+        case Kind::ParallelRlc:
+            if (s.resistors) logRange(&Component::resistance, factor);
+            logRange(&Component::inductanceNh, factor);
+            logRange(&Component::capacitancePf, factor);
+            break;
+        case Kind::Transformer: logRange(&Component::turnsRatio, factor); break;
+        case Kind::Line:
+        case Kind::Coax:
+        case Kind::Microstrip: {
+            if (s.lineImpedances) {
+                if (c.kind == Kind::Microstrip) {
+                    const double h = c.substrateHeightMm;
+                    addParameter(list, i, &Component::stripWidthMm, c.stripWidthMm,
+                                 std::max(c.stripWidthMm / factor, 0.011 * h),
+                                 std::min(c.stripWidthMm * factor, 99 * h), true);
+                } else {
+                    logRange(&Component::lineOhms, impedanceFactor);
+                }
+            }
+            if (s.lineLengths) {
+                const bool physical = c.kind != Kind::Line && c.lengthMode == LengthMode::Physical;
+                const double degrees = lineParameters(c).lengthDegrees;
+                const double highDegrees = std::min(36000.0, std::max(180.0, 2 * degrees));
+                if (!physical) {
+                    addParameter(list, i, &Component::lengthDegrees, c.lengthDegrees,
+                                 0.1, highDegrees, false);
+                } else {
+                    // Same electrical range, expressed in millimetres.
+                    const double mmPerDegree = degrees > 1e-9 ? c.physicalLengthMm / degrees : 0;
+                    const double high = mmPerDegree > 0 ? mmPerDegree * highDegrees
+                                                        : std::max(10.0, 3 * c.physicalLengthMm);
+                    addParameter(list, i, &Component::physicalLengthMm, c.physicalLengthMm,
+                                 high * 1e-3, high, false);
+                }
+            }
+            break;
+        }
+        case Kind::Measured: break;  // Measured data cannot be tuned.
+        }
+    }
+    return list;
+}
+
+/// Frequencies of a sweep, generated exactly like frequencyResponse() does.
+std::vector<double> sweepFrequencies(const Sweep& sweep)
+{
+    if (sweep.stopMHz == sweep.startMHz) return {sweep.startMHz};  // single measured frequency
+    validate(sweep);
+    std::vector<double> result;
+    result.reserve(static_cast<std::size_t>(sweep.points));
+    for (int i = 0; i < sweep.points; ++i) {
+        const double fraction = static_cast<double>(i) / (sweep.points - 1);
+        result.push_back(i == 0 ? sweep.startMHz : i == sweep.points - 1 ? sweep.stopMHz
+            : sweep.logarithmic
+                ? std::exp(std::lerp(std::log(sweep.startMHz), std::log(sweep.stopMHz), fraction))
+                : std::lerp(sweep.startMHz, sweep.stopMHz, fraction));
+    }
+    return result;
+}
+
+SParameters responseAt(const Document& document, double frequencyMHz, const OptimizationSettings& s)
+{
+    if (s.terminated)
+        return {inputReflection(document, frequencyMHz, s.sweep.portOhms), 0, 0, 0};
+    return sParameters(document.components, frequencyMHz, s.sweep.portOhms);
+}
+
+/// Smallest margin over all limits that apply to the view, checked on the full sweep.
+struct Margin
+{
+    int limits = 0;
+    double worstDb = std::numeric_limits<double>::infinity();
+    double frequencyMHz = 0;
+    std::string name;
+};
+
+Margin worstMargin(const Document& document, const OptimizationSettings& s)
+{
+    Margin result;
+    std::vector<ResponseSample> samples;
+    for (const double f : sweepFrequencies(s.sweep))
+        samples.push_back({f, responseAt(document, f, s)});
+    for (const auto& limit : document.responseLimits) {
+        const auto check = checkLimit(limit, samples, s.terminated);
+        if (!check.evaluated) continue;
+        ++result.limits;
+        if (check.worstMarginDb < result.worstDb) {
+            result.worstDb = check.worstMarginDb;
+            result.frequencyMHz = check.worstFrequencyMHz;
+            result.name = limit.name;
+        }
+    }
+    return result;
+}
+
+/// Cost function and the Nelder-Mead search with restarts.
+class Search
+{
+public:
+    Search(std::size_t dimensions, std::function<double(const std::vector<double>&)> cost,
+           int budget, const OptimizationProgress& progress, unsigned seed)
+        : n_(dimensions), cost_(std::move(cost)), budget_(budget), progress_(progress), random_(seed)
+    {}
+
+    bool finished() const { return cancelled_ || count_ >= budget_ || bestCost_ <= 0; }
+    bool cancelled() const { return cancelled_; }
+    int evaluations() const { return count_; }
+    double bestCost() const { return bestCost_; }
+    const std::vector<double>& best() const { return best_; }
+
+    double evaluate(std::vector<double>& u)
+    {
+        for (auto& x : u) x = std::clamp(x, 0.0, 1.0);
+        const double f = cost_(u);
+        ++count_;
+        if (f < bestCost_) {
+            bestCost_ = f;
+            best_ = u;
+        }
+        if (progress_ && count_ % 25 == 0 && !progress_(count_, bestCost_)) cancelled_ = true;
+        return f;
+    }
+
+    void run(std::vector<double> start)
+    {
+        // Initial point, then restarts: alternately around the best point and uniformly random.
+        double step = 0.1;
+        nelderMead(std::move(start), step);
+        for (int round = 1; !finished(); ++round) {
+            std::vector<double> next = best_;
+            if (round % 3 == 0) {
+                std::uniform_real_distribution<double> uniform(0, 1);
+                for (auto& x : next) x = uniform(random_);
+                step = 0.2;
+            } else {
+                std::normal_distribution<double> noise(0, 0.05 * (1 + round % 4));
+                for (auto& x : next) x += noise(random_);
+                step = 0.05 * (1 + round % 3);
+            }
+            nelderMead(std::move(next), step);
+        }
+    }
+
+private:
+    struct Vertex
+    {
+        std::vector<double> x;
+        double f;
+    };
+
+    void nelderMead(std::vector<double> start, double step)
+    {
+        std::vector<Vertex> simplex;
+        simplex.reserve(n_ + 1);
+        simplex.push_back({std::move(start), 0});
+        simplex[0].f = evaluate(simplex[0].x);
+        for (std::size_t i = 0; i < n_ && !finished(); ++i) {
+            auto x = simplex[0].x;
+            x[i] += x[i] + step <= 1 ? step : -step;
+            const double f = evaluate(x);
+            simplex.push_back({std::move(x), f});
+        }
+        while (!finished() && simplex.size() == n_ + 1) {
+            std::sort(simplex.begin(), simplex.end(),
+                      [](const Vertex& a, const Vertex& b) { return a.f < b.f; });
+            double size = 0;
+            for (std::size_t i = 1; i < simplex.size(); ++i)
+                for (std::size_t k = 0; k < n_; ++k)
+                    size = std::max(size, std::abs(simplex[i].x[k] - simplex[0].x[k]));
+            if (size < 1e-6 || simplex.back().f - simplex.front().f < 1e-12) return;
+
+            std::vector<double> centroid(n_, 0.0);
+            for (std::size_t i = 0; i < n_; ++i)
+                for (std::size_t k = 0; k < n_; ++k) centroid[k] += simplex[i].x[k] / n_;
+            auto& worst = simplex.back();
+            const auto along = [&](double t) {
+                std::vector<double> x(n_);
+                for (std::size_t k = 0; k < n_; ++k) x[k] = centroid[k] + t * (worst.x[k] - centroid[k]);
+                return x;
+            };
+            auto reflected = along(-1);
+            const double fr = evaluate(reflected);
+            if (fr < simplex.front().f) {
+                auto expanded = along(-2);
+                const double fe = evaluate(expanded);
+                worst = fe < fr ? Vertex{std::move(expanded), fe} : Vertex{std::move(reflected), fr};
+            } else if (fr < simplex[n_ - 1].f) {
+                worst = {std::move(reflected), fr};
+            } else {
+                const bool outside = fr < worst.f;
+                auto contracted = along(outside ? -0.5 : 0.5);
+                const double fc = evaluate(contracted);
+                if (fc < (outside ? fr : worst.f)) {
+                    worst = {std::move(contracted), fc};
+                } else {  // shrink towards the best vertex
+                    for (std::size_t i = 1; i < simplex.size() && !finished(); ++i) {
+                        for (std::size_t k = 0; k < n_; ++k)
+                            simplex[i].x[k] = simplex[0].x[k] + 0.5 * (simplex[i].x[k] - simplex[0].x[k]);
+                        simplex[i].f = evaluate(simplex[i].x);
+                    }
+                }
+            }
+        }
+    }
+
+    std::size_t n_;
+    std::function<double(const std::vector<double>&)> cost_;
+    int budget_;
+    const OptimizationProgress& progress_;
+    std::mt19937 random_;
+    int count_ = 0;
+    bool cancelled_ = false;
+    double bestCost_ = std::numeric_limits<double>::infinity();
+    std::vector<double> best_;
+};
+}
+
+OptimizationResult optimizeMatch(const Document& document, const OptimizationSettings& settings,
+                                 const OptimizationProgress& progress)
+{
+    if (settings.maxEvaluations < 10)
+        throw std::invalid_argument("The evaluation budget must be at least 10.");
+    if (!std::isfinite(settings.marginDb) || settings.marginDb < 0 || settings.marginDb > 20)
+        throw std::invalid_argument("The safety margin must be between 0 and 20 dB.");
+    validate(document);
+
+    OptimizationResult result;
+    result.components = document.components;
+    const Margin before = worstMargin(document, settings);
+    if (before.limits == 0)
+        throw std::invalid_argument(settings.terminated
+            ? "No limit applies to the terminated view: only S11 limits inside the sweep are used."
+            : "No limit lies inside the sweep range.");
+    result.limitsEvaluated = before.limits;
+    result.initialWorstMarginDb = result.finalWorstMarginDb = before.worstDb;
+    result.finalWorstFrequencyMHz = before.frequencyMHz;
+    result.finalWorstLimit = before.name;
+
+    const auto parameters = collectParameters(document.components, settings);
+    if (parameters.empty())
+        throw std::invalid_argument("No component value can be varied with the selected options.");
+    result.parameters = static_cast<int>(parameters.size());
+
+    // Frequencies that matter: those inside an evaluated limit, thinned to a fixed count.
+    struct Target { const ResponseLimit* limit; std::vector<std::size_t> points; };
+    std::vector<double> frequencies;
+    std::vector<Target> targets;
+    {
+        std::vector<double> all;
+        for (const double f : sweepFrequencies(settings.sweep)) {
+            const bool used = std::any_of(document.responseLimits.begin(), document.responseLimits.end(),
+                [&](const ResponseLimit& l) {
+                    return (!settings.terminated || l.trace == LimitTrace::S11)
+                           && f >= l.startMHz && f <= l.stopMHz;
+                });
+            if (used) all.push_back(f);
+        }
+        constexpr std::size_t maxFrequencies = 200;
+        for (std::size_t i = 0; i < all.size(); ++i) {
+            const std::size_t last = std::min(all.size(), maxFrequencies) - 1;
+            if (all.size() <= maxFrequencies) frequencies.push_back(all[i]);
+            else if (i <= last) frequencies.push_back(all[i * (all.size() - 1) / last]);
+        }
+        for (const auto& limit : document.responseLimits) {
+            if (settings.terminated && limit.trace != LimitTrace::S11) continue;
+            Target target{&limit, {}};
+            for (std::size_t i = 0; i < frequencies.size(); ++i)
+                if (frequencies[i] >= limit.startMHz && frequencies[i] <= limit.stopMHz)
+                    target.points.push_back(i);
+            if (!target.points.empty()) targets.push_back(std::move(target));
+        }
+    }
+
+    Document candidate = document;
+    const auto apply = [&](const std::vector<double>& u) {
+        for (std::size_t i = 0; i < parameters.size(); ++i)
+            candidate.components[parameters[i].component].*(parameters[i].field) = parameters[i].value(u[i]);
+    };
+    // Squared dB violation (including the safety margin), averaged per limit so that every
+    // limit weighs the same regardless of how many sweep points it covers.
+    const auto cost = [&](const std::vector<double>& u) {
+        constexpr double invalid = 1e9;
+        try {
+            apply(u);
+            std::vector<SParameters> responses;
+            responses.reserve(frequencies.size());
+            for (const double f : frequencies) responses.push_back(responseAt(candidate, f, settings));
+            double total = 0;
+            for (const auto& target : targets) {
+                double sum = 0;
+                for (const std::size_t i : target.points) {
+                    const double level = limitTraceDb(responses[i], target.limit->trace);
+                    const double margin = target.limit->type == LimitType::Maximum
+                        ? target.limit->levelDb - level : level - target.limit->levelDb;
+                    const double shortfall = settings.marginDb - margin;
+                    if (shortfall > 0) sum += shortfall * shortfall;
+                }
+                total += sum / static_cast<double>(target.points.size());
+            }
+            return total;
+        } catch (const std::exception&) {
+            return invalid;  // e.g. an indeterminate resonance or a value outside a model's range
+        }
+    };
+
+    std::vector<double> start(parameters.size());
+    for (std::size_t i = 0; i < parameters.size(); ++i)
+        start[i] = parameters[i].unit(document.components[parameters[i].component].*(parameters[i].field));
+    Search search(parameters.size(), cost, settings.maxEvaluations, progress, settings.seed);
+    search.run(std::move(start));
+    result.evaluations = search.evaluations();
+    result.cancelled = search.cancelled();
+
+    if (search.best().empty()) return result;
+    apply(search.best());
+    const Margin after = worstMargin(candidate, settings);
+    result.finalWorstMarginDb = after.worstDb;
+    result.finalWorstFrequencyMHz = after.frequencyMHz;
+    result.finalWorstLimit = after.name;
+    // Keep the original network unless the full-sweep check really is better.
+    if (after.worstDb > before.worstDb + 1e-9) {
+        result.components = candidate.components;
+        result.improved = true;
+        result.allLimitsMet = after.worstDb >= 0;
+    } else {
+        result.finalWorstMarginDb = before.worstDb;
+        result.finalWorstFrequencyMHz = before.frequencyMHz;
+        result.finalWorstLimit = before.name;
+        result.allLimitsMet = before.worstDb >= 0;
+    }
+    return result;
+}
+
+
+// ---------------------------------------------------------------------------------------------
+// Exploration of common matching topologies.
+// ---------------------------------------------------------------------------------------------
+namespace {
+
+struct Candidate
+{
+    std::string name;
+    std::string group;  ///< Variants of one topology share a group; only the best is kept.
+    MatchSpecification specification;
+};
+
+/// True if @p a is a better result than @p b (see exploreTopologies()).
+bool ranksBefore(const TopologyResult& a, const TopologyResult& b)
+{
+    const bool metA = a.optimization.allLimitsMet;
+    const bool metB = b.optimization.allLimitsMet;
+    if (metA != metB) return metA;
+    if (metA && a.elements != b.elements) return a.elements < b.elements;
+    return a.optimization.finalWorstMarginDb > b.optimization.finalWorstMarginDb;
+}
+
+std::string sections(int count)
+{
+    return std::to_string(count) + (count == 1 ? " section" : " sections");
+}
+
+std::vector<Candidate> commonCandidates(const MatchSpecification& base, const TopologyOptions& o,
+                                        double chebyshevReflection)
+{
+    std::vector<Candidate> list;
+    const auto add = [&](std::string name, std::string group, const MatchSpecification& spec) {
+        list.push_back({std::move(name), std::move(group), spec});
+    };
+    const double rLow = std::min(base.startOhms.real(), base.goalOhms.real());
+    const double rHigh = std::max(base.startOhms.real(), base.goalOhms.real());
+    const double minimumQ = std::sqrt(std::max(rHigh / rLow - 1, 0.0));
+    const std::array<double, 2> loadedQ{1.2 * minimumQ + 0.5, 2 * minimumQ + 2};
+    const int most = std::clamp(o.maxSections, 1, 10);
+
+    if (o.lumpedLadders) {
+        for (int n = 1; n <= most; ++n) {
+            auto spec = base;
+            spec.sections = n;
+            spec.type = MatchType::LowPass;
+            add("Lumped low-pass, " + sections(n), "lp" + std::to_string(n), spec);
+            spec.type = MatchType::HighPass;
+            add("Lumped high-pass, " + sections(n), "hp" + std::to_string(n), spec);
+        }
+    }
+    if (o.mixedLadders) {
+        // Every pattern except all low-pass and all high-pass, listed from the load side.
+        constexpr int mostMixedSections = 4;
+        for (int n = 2; n <= std::min(most, mostMixedSections); ++n)
+            for (unsigned pattern = 1; pattern + 1 < (1u << n); ++pattern) {
+                auto spec = base;
+                spec.type = MatchType::LowPass;
+                spec.sections = n;
+                spec.highPassSections.assign(static_cast<std::size_t>(n), false);
+                std::string label;
+                for (int k = 0; k < n; ++k) {
+                    const bool high = (pattern >> k) & 1u;
+                    spec.highPassSections[static_cast<std::size_t>(k)] = high;
+                    label += std::string(k ? "-" : "") + (high ? "HP" : "LP");
+                }
+                const std::string name = "Lumped mixed " + label + " ladder, " + sections(n);
+                add(name, "mix" + label, spec);
+            }
+    }
+    if (o.resonantNetworks) {
+        constexpr std::array<std::pair<HalfBands, const char*>, 4> halves{{
+            {HalfBands::LpLp, "LP-LP"}, {HalfBands::LpHp, "LP-HP"},
+            {HalfBands::HpLp, "HP-LP"}, {HalfBands::HpHp, "HP-HP"}}};
+        for (const auto type : {MatchType::Pi, MatchType::Tee})
+            for (const auto& [band, label] : halves)
+                for (const double q : loadedQ) {
+                    auto spec = base;
+                    spec.type = type;
+                    spec.halves = band;
+                    spec.q = q;
+                    const std::string name = std::string(type == MatchType::Pi ? "Pi" : "Tee")
+                                             + " network (" + label + ")";
+                    add(name, name, spec);
+                }
+        for (const auto tap : {TapElement::Capacitor, TapElement::Inductor})
+            for (const double q : loadedQ) {
+                auto spec = base;
+                spec.type = MatchType::Tapped;
+                spec.tap = tap;
+                spec.q = q;
+                const std::string name = tap == TapElement::Capacitor ? "Tapped-C resonator"
+                                                                       : "Tapped-L resonator";
+                add(name, name, spec);
+            }
+    }
+    if (o.transmissionLines) {
+        const bool reactive = base.startOhms.imag() != 0;
+        for (int n = 1; n <= most; ++n) {
+            struct Weighting { SectionWeighting weighting; const char* label; };
+            for (const auto& w : {Weighting{SectionWeighting::EqualRatio, "equal ratio"},
+                                  Weighting{SectionWeighting::Binomial, "binomial"},
+                                  Weighting{SectionWeighting::Chebyshev, "Chebyshev"}}) {
+                if (n == 1 && w.weighting != SectionWeighting::EqualRatio) continue;
+                for (const auto start : {ReactanceMatch::Lumped, ReactanceMatch::LambdaEighth}) {
+                    if (!reactive && start == ReactanceMatch::LambdaEighth) continue;
+                    auto spec = base;
+                    spec.type = MatchType::QuarterWave;
+                    spec.sections = n;
+                    spec.weighting = w.weighting;
+                    spec.startReactance = start;
+                    spec.maxReflection = chebyshevReflection;
+                    const std::string name = "Quarter-wave, " + sections(n) + " (" + w.label
+                        + (reactive ? (start == ReactanceMatch::Lumped ? ", lumped reactance match"
+                                                                         : ", lambda/8 line match")
+                                    : "") + ")";
+                    add(name, "qw" + std::to_string(n), spec);
+                }
+            }
+        }
+        for (const auto type : {MatchType::SingleStub, MatchType::DoubleStub})
+            for (const auto stub : {StubTermination::Open, StubTermination::Shorted}) {
+                auto spec = base;
+                spec.type = type;
+                spec.stub = stub;
+                const std::string name = std::string(type == MatchType::SingleStub ? "Single " : "Double ")
+                                         + (stub == StubTermination::Open ? "open stub" : "shorted stub");
+                add(name, name, spec);
+            }
+    }
+    return list;
+}
+}
+
+TopologyExploration exploreTopologies(const Document& document, const TopologyOptions& options,
+                                      const ExplorationProgress& progress)
+{
+    const auto& settings = options.optimization;
+    if (!settings.terminated)
+        throw std::invalid_argument("Topologies can only be compared in the terminated S11 view.");
+    if (std::any_of(document.components.begin(), document.components.end(),
+                    [](const Component& c) { return c.kind == Kind::Measured; }))
+        throw std::invalid_argument("A network that contains measured blocks cannot be replaced "
+                                    "by other topologies.");
+    validate(document);
+    validate(settings.sweep);
+
+    // Band covered by the S11 limits inside the sweep.
+    double low = std::numeric_limits<double>::infinity();
+    double high = 0;
+    double tightest = 0;  // linear |S11| of the strictest maximum limit
+    for (const auto& limit : document.responseLimits) {
+        if (limit.trace != LimitTrace::S11) continue;
+        const double start = std::max(limit.startMHz, settings.sweep.startMHz);
+        const double stop = std::min(limit.stopMHz, settings.sweep.stopMHz);
+        if (start > stop) continue;
+        low = std::min(low, start);
+        high = std::max(high, stop);
+        if (limit.type == LimitType::Maximum) {
+            const double gamma = std::pow(10.0, limit.levelDb / 20);
+            tightest = tightest == 0 ? gamma : std::min(tightest, gamma);
+        }
+    }
+    if (!(high > 0))
+        throw std::invalid_argument("No S11 limit lies inside the sweep range.");
+
+    TopologyExploration exploration;
+    exploration.centerMHz = (low + high) / 2;
+    Complex load;
+    try {
+        load = startingImpedance(document, exploration.centerMHz).ohms();
+    } catch (const std::exception& e) {
+        throw std::invalid_argument(std::string("The load is not defined at the centre of the band: ")
+                                    + e.what());
+    }
+    if (!(load.real() > 0))
+        throw std::invalid_argument("The load needs a positive resistance at the centre of the band.");
+
+    MatchSpecification base;
+    base.startOhms = load;
+    base.goalOhms = {settings.sweep.portOhms, 0};
+    base.frequencyMHz = exploration.centerMHz;
+    base.referenceOhms = document.referenceOhms;
+    const double reflection = tightest > 0 ? std::clamp(tightest, 0.001, 0.5) : 0.05;
+    const auto candidates = commonCandidates(base, options, reflection);
+
+    const int total = static_cast<int>(candidates.size()) + (options.includeCurrent ? 1 : 0);
+    int index = 0;
+    bool stop = false;
+    std::vector<std::pair<std::string, std::string>> failed;  // group, "name: reason"
+    const auto optimize = [&](const std::string& name, const std::string& group,
+                              const Document& network, bool current) {
+        if (stop) return;
+        const int step = index++;
+        try {
+            const auto result = optimizeMatch(network, settings, [&](int evaluations, double cost) {
+                if (!progress) return true;
+                const double part = std::min(1.0, static_cast<double>(evaluations) / settings.maxEvaluations);
+                return progress((step + part) / total, name, step, total, cost);
+            });
+            TopologyResult entry;
+            entry.name = name;
+            entry.current = current;
+            entry.elements = static_cast<int>(result.components.size());
+            entry.optimization = result;
+            exploration.results.push_back(std::move(entry));
+            if (result.cancelled) stop = true;
+        } catch (const std::exception& e) {
+            failed.emplace_back(group, name + ": " + e.what());
+        }
+        if (progress && !stop && !progress(static_cast<double>(step + 1) / total, name, step, total, 0))
+            stop = true;
+    };
+
+    if (options.includeCurrent && !document.components.empty())
+        optimize("Current network", "current", document, true);
+    std::vector<std::string> groups;  // group of each entry of exploration.results, same order
+    std::size_t known = exploration.results.size();
+    groups.assign(known, "current");
+    for (const auto& candidate : candidates) {
+        if (stop) break;
+        Document network = document;
+        try {
+            auto generated = synthesizeMatch(candidate.specification);
+            if (generated.components.empty()) {
+                failed.emplace_back(candidate.group, candidate.name + ": no elements are needed");
+                ++index;
+                continue;
+            }
+            network.components = std::move(generated.components);
+            network.selected = 0;
+        } catch (const std::exception& e) {
+            failed.emplace_back(candidate.group, candidate.name + ": " + e.what());
+            ++index;
+            continue;
+        }
+        optimize(candidate.name, candidate.group, network, false);
+        while (groups.size() < exploration.results.size()) groups.push_back(candidate.group);
+    }
+    exploration.cancelled = stop;
+
+    // Keep the best variant of every topology.
+    std::vector<TopologyResult> kept;
+    std::vector<std::string> keptGroups;
+    for (std::size_t i = 0; i < exploration.results.size(); ++i) {
+        const auto same = std::find(keptGroups.begin(), keptGroups.end(), groups[i]);
+        if (same == keptGroups.end()) {
+            kept.push_back(std::move(exploration.results[i]));
+            keptGroups.push_back(groups[i]);
+        } else if (ranksBefore(exploration.results[i], kept[static_cast<std::size_t>(same - keptGroups.begin())])) {
+            kept[static_cast<std::size_t>(same - keptGroups.begin())] = std::move(exploration.results[i]);
+        }
+    }
+    std::stable_sort(kept.begin(), kept.end(), ranksBefore);
+    // A variant that does not apply is only worth mentioning if no variant of that topology did.
+    for (const auto& [group, message] : failed)
+        if (std::find(keptGroups.begin(), keptGroups.end(), group) == keptGroups.end())
+            exploration.skipped.push_back(message);
+    exploration.results = std::move(kept);
+    return exploration;
+}
+
+
+OptimizationMemoryNames optimizationMemoryNames(const Document& document)
+{
+    const auto used = [&](const std::string& name) {
+        return std::any_of(document.memories.begin(), document.memories.end(),
+                           [&](const MemorizedNetwork& m) { return m.name == name; });
+    };
+    int number = 1;
+    while (used("Opt " + std::to_string(number)) || used("Before Opt " + std::to_string(number)))
+        ++number;
+    return {"Before Opt " + std::to_string(number), "Opt " + std::to_string(number)};
+}
+
+OptimizationMemorized applyOptimization(Document& document, const Document* optimized, bool memorizeBefore)
+{
+    OptimizationMemorized stored;
+    const auto names = optimizationMemoryNames(document);
+    const auto keep = [&](const std::string& name) {
+        if (document.memories.size() >= maxMemorizedNetworks) return false;
+        auto memory = memorize(document);
+        memory.name = name;
+        document.memories.push_back(std::move(memory));
+        return true;
+    };
+    if (memorizeBefore && !document.components.empty()) stored.before = keep(names.before);
+    if (optimized) {
+        document.components = optimized->components;
+        document.selected = optimized->selected;
+        stored.optimized = keep(names.optimized);
+    }
+    return stored;
+}
+
 }

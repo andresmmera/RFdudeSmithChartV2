@@ -1,5 +1,7 @@
 # RFdude Smith Chart V2
 
+**[Download the latest and previous releases](https://github.com/llascari/RFdudeSmithChartV2/releases)**
+
 **Free, unsupported software, provided as-is.** I do not plan to maintain this
 project, respond to feedback or support requests, or accept pull requests in general.
 There may be exceptions....
@@ -17,6 +19,9 @@ substantial code, testing, and documentation contributions, under Lance's
 direction and review. The V2 project is a new implementation; the original
 application's source code is not included. Copilot is an AI tool, not a project
 maintainer or copyright holder.
+Andres [andresmmera](https://github.com/andresmmera) made significant
+contributions to the V2 implementation, including circuit export,
+optimization, and synthesis work.
 
 **Status: initial prototype; not full legacy feature parity.** The original
 RFdude Smith Chart V2 code and supplied legacy `.lls` examples are licensed
@@ -56,6 +61,25 @@ Component dialogs use **Tab / Shift+Tab** to cycle between visible input fields,
 skipping action buttons. **Return / keypad Enter** accepts the current valid
 component, including a selection in an open dropdown. **Cancel** requires a
 mouse click; **Escape** does not discard the component edit.
+
+## Web version
+
+The application also runs in a browser (Qt for WebAssembly); a browser with WebAssembly
+JSPI is needed, such as Chrome 137, Firefox 153, Safari 27 or newer. The circuitRF
+export is desktop only. Saving and exporting download a file.
+
+To build it, install Emscripten 4.0.7 and build Qt 6.10.2 from source with
+`-platform wasm-emscripten -feature-wasm-exceptions -feature-wasm-jspi`, then:
+
+```sh
+/path/to/qt-wasm/bin/qt-cmake -S . -B build-web -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build-web
+python3 -m http.server --directory build-web
+```
+
+and open `http://localhost:8000/RFdudeSmithChartV2.html`. The
+`.github/workflows/web.yml` workflow publishes it to GitHub Pages from `main`.
+The published web build is distributed under the GPLv3, because of Qt for WebAssembly.
 
 ## Build and test
 
@@ -224,7 +248,7 @@ the focused dropdown selection.
 | `I` | Add ideal transformer (source-side : load-side turns ratio) |
 | `K` | Add coaxial cable or coax stub |
 | `B` | Open microstrip calculator / add microstrip element |
-| Left / Right | Select previous / next component (wraps) |
+| Left / Right | Select the component to the left / right in the schematic (wraps) |
 | Up / Down | Multiply selected value by `1 +/- tuning step / 100` |
 | Mouse wheel over chart | Tune selected value, one step per wheel notch |
 | Ctrl + Up/Down or wheel | Tune frequency |
@@ -256,6 +280,10 @@ Component dialogs open with the primary value selected for typing. Press
 **Enter** (or keypad Enter) to accept the component, or **Esc** to cancel.
 For compound RLC components, the initially selected field is the tuning
 parameter. The network setup dialog also uses OK as its default action.
+
+When a component is selected, the dialog for adding a new one (by key or from the
+component palette) has a **Position** field to place it to the left (default) or to the
+right of the selected component, as drawn in the schematic.
 
 ### Bottom schematic
 
@@ -632,7 +660,7 @@ Linux distribution.
 Bundled Linux installs keep the executable, `qt.conf`, Qt libraries, plugins,
 and translations under `lib/rfdudesmithchartv2` relative to the install prefix.
 Only a shell launcher is installed in `bin`; no shared `bin/qt.conf` or global
-Qt libraries/plugins are installed. Debian revision `0.1.1-1` supersedes the
+Qt libraries/plugins are installed. Debian revision `0.2.0-1` supersedes the
 unsafe original `0.1.0` package. Validate the finished package without installing
 it using `python3 tools/check_linux_package.py build/packages/*.deb` (requires
 `xvfb-run`, `xauth`, and the package's host library dependencies).

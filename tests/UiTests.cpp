@@ -1,3 +1,4 @@
+#include "ComponentPalette.h"
 #include "DocumentIO.h"
 #include "Editors.h"
 #include "MainWindow.h"
@@ -38,6 +39,7 @@
 #include <QTableWidget>
 #include <QTemporaryDir>
 #include <QTimer>
+#include <QToolButton>
 #include <QtTest>
 #include <map>
 
@@ -80,10 +82,10 @@ class UiTests final : public QObject
 private slots:
     void updateActionAndVersion()
     {
-        QCoreApplication::setApplicationVersion("0.1.1");
+        QCoreApplication::setApplicationVersion("0.2.0");
         MainWindow window;
         QVERIFY(action(window, "checkForUpdates"));
-        QCOMPARE(QCoreApplication::applicationVersion(), QString("0.1.1"));
+        QCOMPARE(QCoreApplication::applicationVersion(), QString("0.2.0"));
     }
 
     void applicationIconResource()
@@ -118,6 +120,8 @@ private slots:
         QVERIFY(aboutText.contains("Pozar"));
         QVERIFY(aboutText.contains("IBIS Open Forum"));
         QVERIFY(aboutText.contains("doi.org"));
+        QVERIFY(aboutText.contains("andresmmera"));
+        QVERIFY(aboutText.contains("github.com/andresmmera"));
     }
 
     void touchstoneImportAndCombinedPng()
@@ -793,7 +797,17 @@ private slots:
         QCOMPARE(window.document().components[1].capacitancePf, 27.675);
         table->selectRow(2);
         QCOMPARE(window.document().selected, 2);
+        // The arrows move the selection as drawn, wrapping at the ends.
         QTest::keyClick(schematic, Qt::Key_Right);
+        QCOMPARE(window.document().selected, 1);
+        QVERIFY(schematic->componentRect(1).left() > schematic->componentRect(2).left());
+        QTest::keyClick(schematic, Qt::Key_Left);
+        QCOMPARE(window.document().selected, 2);
+        QTest::keyClick(schematic, Qt::Key_Left);
+        QCOMPARE(window.document().selected, 0);
+        QTest::keyClick(schematic, Qt::Key_Right);
+        QCOMPARE(window.document().selected, 2);
+        QTest::keyClick(schematic, Qt::Key_Left);
         QCOMPARE(window.document().selected, 0);
         QTest::keyClick(schematic, Qt::Key_Delete);
         QCOMPARE(window.document().components.size(), std::size_t(2));
@@ -831,9 +845,9 @@ private slots:
                 schematic->mapFromScene(QPointF(schematic->componentRect(index).center().x(), 60)));
         };
         QVERIFY(isVisible(0));
-        action(window, "previous")->trigger();
+        action(window, "selectRight")->trigger();
         QVERIFY(isVisible(999));
-        action(window, "next")->trigger();
+        action(window, "selectLeft")->trigger();
         QVERIFY(isVisible(0));
         auto* scroll = schematic->horizontalScrollBar();
         scroll->setValue(scroll->maximum() / 2);
@@ -1524,7 +1538,7 @@ private slots:
         present(window);
         QCOMPARE(window.document().selected, 1);
         QVERIFY(window.document().components[1].connection == rf::Connection::Shunt);
-        QTest::keyClick(chart, Qt::Key_Left);
+        QTest::keyClick(chart, Qt::Key_Right);
         QCOMPARE(window.document().selected, 0);
         acceptEditor(window, 15);
         QTest::keyClick(chart, Qt::Key_C);
@@ -1541,6 +1555,81 @@ private slots:
         acceptEditor(window, 33);
         action(window, "editComponent")->trigger();
         QCOMPARE(window.document().components[0].capacitancePf, 33.0);
+    }
+
+    void componentPlacement()
+    {
+        MainWindow window;
+        present(window);
+        auto* table = window.findChild<QTableWidget*>();
+        auto* schematic = window.findChild<SchematicWidget*>();
+        auto* paletteButton = window.findChild<ComponentPalette*>()->findChild<QToolButton*>();
+        QVERIFY(paletteButton);
+        // Adds a component; side is the entry to choose, or -1 to keep the default.
+        const auto add = [&](double capacitance, bool offered, int side, bool palette, bool accept = true) {
+            bool shown = false;
+            QTimer::singleShot(0, &window, [&] {
+                auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+                if (!dialog) qFatal("Expected component editor.");
+                const auto cleanup = qScopeGuard([dialog] {
+                    if (dialog->isVisible()) dialog->reject();
+                });
+                shown = true;
+                auto* placement = dialog->findChild<QComboBox*>("componentPlacement");
+                QCOMPARE(placement != nullptr, offered);
+                if (placement) {
+                    QCOMPARE(placement->currentData().toInt(), int(Placement::Left));
+                    // Last field of the form: Tab goes from it to the first one, and back.
+                    auto* first = dialog->findChild<QComboBox*>("componentKind");
+                    first->setFocus();
+                    QTest::keyClick(first, Qt::Key_Backtab);
+                    QCOMPARE(dialog->focusWidget(), static_cast<QWidget*>(placement));
+                    QTest::keyClick(placement, Qt::Key_Tab);
+                    QCOMPARE(dialog->focusWidget(), static_cast<QWidget*>(first));
+                    if (side >= 0) placement->setCurrentIndex(placement->findData(side));
+                }
+                auto* kind = dialog->findChild<QComboBox*>("componentKind");
+                kind->setCurrentIndex(kind->findData(int(rf::Kind::Capacitor)));
+                dialog->findChild<QDoubleSpinBox*>("capacitance")->setValue(capacitance);
+                if (accept)
+                    dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
+            });
+            if (palette) paletteButton->click();
+            else action(window, "addC")->trigger();
+            QVERIFY(shown);
+        };
+        const auto values = [&] {
+            QList<double> result;
+            for (const auto& c : window.document().components) result << c.capacitancePf;
+            return result;
+        };
+        const int right = int(Placement::Right);
+        add(10, false, -1, false);  // empty ladder: nothing to be left or right of
+        add(20, true, -1, false);
+        QCOMPARE(values(), QList<double>({10, 20}));
+        QCOMPARE(window.document().selected, 1);
+        add(30, true, right, false);
+        QCOMPARE(values(), QList<double>({10, 30, 20}));
+        QCOMPARE(window.document().selected, 1);
+        QVERIFY(schematic->componentRect(1).left() > schematic->componentRect(2).left());
+        table->selectRow(0);
+        add(40, true, right, true);
+        QCOMPARE(values(), QList<double>({40, 10, 30, 20}));
+        QCOMPARE(window.document().selected, 0);
+        add(50, true, -1, true);  // the last choice is not kept
+        QCOMPARE(values(), QList<double>({40, 50, 10, 30, 20}));
+        add(60, true, right, false, false);
+        QCOMPARE(window.document().components.size(), std::size_t(5));
+        // Editing an existing component does not move it.
+        bool checked = false;
+        QTimer::singleShot(0, &window, [&] {
+            auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if (!dialog) qFatal("Expected component editor.");
+            checked = !dialog->findChild<QComboBox*>("componentPlacement");
+            dialog->reject();
+        });
+        action(window, "editComponent")->trigger();
+        QVERIFY(checked);
     }
 
     void componentClipboardAndInsertion()
@@ -1689,7 +1778,7 @@ private slots:
         const auto path = directory.filePath("test.rfs.json");
         QVERIFY(window.saveDocument(path));
         QVERIFY(!window.isModified());
-        action(window, "previous")->trigger();
+        action(window, "selectRight")->trigger();
         QVERIFY(!window.isModified());
         const auto before = window.document();
         action(window, "increase_component")->trigger();

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "FrequencyResponse.h"
 #include "RfModel.h"
 
 #include <QMainWindow>
@@ -47,7 +48,8 @@ private:
 
     /// @brief Adds a component with a given connection, for example from a palette button.
     /// @details The editor opens with this connection selected; the user can still change
-    /// it there. Nothing is added if the editor is cancelled.
+    /// it there, and choose the side of the selected component where the new one goes
+    /// (left by default). Nothing is added if the editor is cancelled.
     /// @param kind Component type.
     /// @param connection How the component is connected.
     void addComponent(rf::Kind kind, rf::Connection connection);
@@ -73,8 +75,14 @@ private:
     void exportChart();
     void exportLtspice();
 
+    void copyCircuitRF();
+    /// The circuitRF command-line tool (circuitrf): the one saved before, on the PATH or in
+    /// ~/.local/bin. When there is none, asks the user to locate it and remembers the answer.
+    /// Empty if the user declines.
+    QString locateCircuitRF();
     void exportQucs();
     void copyQucs();
+    void showExportNotes(const QString& title, const std::vector<std::string>& warnings);
     void showQucsNotes(const std::vector<std::string>& warnings);
 
     void showFrequencyResponse();
@@ -86,6 +94,9 @@ private:
     void chooseReferenceOverlay();
     void clearReferenceOverlay();
     void ensureFrequencyResponse();
+    /// @brief Optimizes the current network against the response limits and applies the outcome.
+    /// @param askOptions True: the wizard with its options dialog. False: the default options at once.
+    void optimizeNetwork(const rf::Sweep& sweep, bool terminated, bool askOptions);
     void checkForUpdates();
 
     rf::Document document_;

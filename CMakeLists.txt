@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.21)
 
 project(RFdudeSmithChartV2
-    VERSION 0.1.2
+    VERSION 0.2.0
     DESCRIPTION "Cross-platform RF Smith chart application"
     LANGUAGES CXX
 )
@@ -17,6 +17,15 @@ set(CMAKE_AUTOUIC ON)
 if(WIN32)
     enable_language(RC)
 endif()
+
+# Web build. It needs a Qt built with -feature-wasm-exceptions -feature-wasm-jspi. Qt passes these
+# options only to targets that link it, and rfcore does not, so they are set for every target.
+if(EMSCRIPTEN)
+    add_compile_options(-fwasm-exceptions)
+    add_link_options(-fwasm-exceptions)
+endif()
+set(RFDUDE_SOURCE_URL "https://github.com/andresmmera/RFdudeSmithChartV2" CACHE STRING
+    "Where the source of the web build is published (the GPLv3 requires offering it)")
 
 option(RFDUDE_BUNDLE_QT "Deploy Qt runtime dependencies with the installed application" OFF)
 if(RFDUDE_BUNDLE_QT AND UNIX AND NOT APPLE)
@@ -70,6 +79,8 @@ target_include_directories(rfcore PUBLIC src)
 set_target_properties(rfcore PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
 
 add_library(rfui
+    src/Platform.cpp
+    src/Platform.h
     src/ComponentPalette.cpp
     src/ComponentPalette.h
     src/DocumentIO.cpp
@@ -86,6 +97,8 @@ add_library(rfui
     src/LtspiceExport.h
     src/QucsExport.cpp
     src/QucsExport.h
+    src/CircuitRfExport.cpp
+    src/CircuitRfExport.h
     src/SynthesisDialogs.cpp
     src/SynthesisDialogs.h
     src/MainWindow.cpp
@@ -102,6 +115,7 @@ target_compile_definitions(rfui PRIVATE
     RFDUDE_BUILD_TAG="${RFDUDE_BUILD_TAG}"
     RFDUDE_APP_VERSION="${PROJECT_VERSION}"
     RFDUDE_QUCS_S_VERSION="${RFDUDE_QUCS_S_VERSION_RESOLVED}"
+    RFDUDE_SOURCE_URL="${RFDUDE_SOURCE_URL}"
 )
 
 qt_add_executable(RFdudeSmithChartV2 src/main.cpp src/application.qrc)
@@ -122,6 +136,15 @@ set_target_properties(RFdudeSmithChartV2 PROPERTIES
     MACOSX_BUNDLE_SHORT_VERSION_STRING ${PROJECT_VERSION}
 )
 
+if(EMSCRIPTEN)
+    # A web page cannot read the installed example files, so they are compiled in.
+    qt_add_resources(RFdudeSmithChartV2 examples
+        PREFIX /examples
+        BASE "${CMAKE_CURRENT_SOURCE_DIR}/examples"
+        FILES ${example_files}
+    )
+endif()
+
 foreach(target rfcore rfui RFdudeSmithChartV2)
     if(MSVC)
         target_compile_options(${target} PRIVATE /W4 /permissive-)
@@ -131,7 +154,7 @@ foreach(target rfcore rfui RFdudeSmithChartV2)
 endforeach()
 
 include(CTest)
-if(BUILD_TESTING)
+if(BUILD_TESTING AND NOT EMSCRIPTEN)
     add_subdirectory(tests)
 endif()
 

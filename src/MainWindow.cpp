@@ -1,13 +1,16 @@
 #include "MainWindow.h"
 
 #include "DocumentIO.h"
+#include "CircuitRfExport.h"
 #include "ComponentPalette.h"
 #include "Editors.h"
 #include "FrequencyResponseDialog.h"
 #include "LtspiceExport.h"
+#include "Platform.h"
 #include "QucsExport.h"
 #include "SmithChartWidget.h"
 #include "SchematicWidget.h"
+#include "Synthesis.h"
 #include "SynthesisDialogs.h"
 #include "Touchstone.h"
 #include "UpdateCheck.h"
@@ -22,11 +25,18 @@
 #include <QFileDialog>
 #include <QFile>
 #include <QFileInfo>
+#include <QTemporaryDir>
+#include <QStandardPaths>
+#include <QSettings>
+#include <QProcess>
+#include <QDateTime>
 #include <QHeaderView>
 #include <QLabel>
 #include <QKeyEvent>
 #include <QMenuBar>
 #include <QMenu>
+#include <QInputDialog>
+#include <QLineEdit>
 #include <QMessageBox>
 #include <QMimeData>
 #include <QPointer>
@@ -59,6 +69,69 @@
 #endif
 
 namespace {
+#if QT_CONFIG(process)  // circuitRF export runs a local program: desktop only
+/// Waiting for the command-line tool blocks the window for a moment, so say so.
+struct WaitCursor
+{
+    WaitCursor() { QGuiApplication::setOverrideCursor(Qt::WaitCursor); }
+    ~WaitCursor() { QGuiApplication::restoreOverrideCursor(); }
+};
+
+struct ToolResult
+{
+    bool ok = false;
+    QByteArray standardOutput;
+    QString error;  ///< What to tell the user when !ok.
+};
+
+/// Runs the circuitRF command-line tool. The program is started under the name it was found with:
+/// the tool tells its command-line mode from its graphical one by what it is asked to do, and a
+/// symbolic link must not be resolved away.
+ToolResult runCircuitRf(const QString& tool, const QStringList& arguments, const QString& folder)
+{
+    QProcess process;
+    process.setProgram(tool);
+    process.setArguments(arguments);
+    process.setWorkingDirectory(folder);
+    process.start();
+    if (!process.waitForStarted(10000))
+        return {false, {}, QObject::tr("Could not start %1: %2").arg(tool, process.errorString())};
+    if (!process.waitForFinished(120000)) {
+        process.kill();
+        return {false, {}, QObject::tr("circuitRF did not finish within two minutes.")};
+    }
+    // Each stream can be read only once.
+    const QByteArray standardOutput = process.readAllStandardOutput();
+    const QByteArray standardError = process.readAllStandardError();
+    if (process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0)
+        return {false, {}, QObject::tr("circuitrf %1 failed:\n\n%2")
+                               .arg(arguments.join(' '), QString::fromUtf8(standardError + standardOutput).trimmed())};
+    return {true, standardOutput, {}};
+}
+
+void writeFile(const QString& path, const std::string& text)
+{
+    const auto data = QByteArray::fromStdString(text);
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size() || !file.commit())
+        throw std::runtime_error(file.errorString().toStdString());
+}
+
+QString circuitRfToolPath()
+{
+    const auto usable = [](const QString& path) {
+        const QFileInfo info(path);
+        return info.isFile() && info.isExecutable();
+    };
+    const QString saved = QSettings().value("circuitrf/tool").toString();
+    if (!saved.isEmpty() && usable(saved)) return saved;
+    for (const QString& candidate : {QStandardPaths::findExecutable("circuitrf"),
+                                     QDir::home().filePath(".local/bin/circuitrf")})
+        if (!candidate.isEmpty() && usable(candidate)) return candidate;
+    return {};
+}
+#endif
+
 /// Runs @p action and gives the keyboard focus back to the widget that had it, if the action
 /// moved it. Used by actions that are triggered while the user is tuning with the arrow keys.
 template <typename Action>
@@ -147,8 +220,23 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
         menu.addAction(editAction_);
         menu.addAction(deleteAction_);
         menu.addSeparator();
+
+        // Copy to external simulators
         const auto* qucs = menu.addAction(tr("Copy to Qucs-S"));
-        if (menu.exec(table_->viewport()->mapToGlobal(position)) == qucs) copyQucs();
+#if QT_CONFIG(process)
+        const auto* circuitRF = menu.addAction(tr("Copy to circuitRF"));
+#endif
+
+        const QAction* selected = menu.exec(
+            table_->viewport()->mapToGlobal(position)
+            );
+
+        if (selected == qucs)
+            copyQucs();
+#if QT_CONFIG(process)
+        else if (selected == circuitRF)
+            copyCircuitRF();
+#endif
     });
     connect(table_, &QTableWidget::currentCellChanged, this, [this](int row) {
         if (row >= 0) select(row);
@@ -175,8 +263,22 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
             menu.addAction(deleteAction_);
             menu.addSeparator();
         }
+
+        // Copy to external simulators
         const auto* qucs = menu.addAction(tr("Copy to Qucs-S"));
-        if (menu.exec(globalPosition) == qucs) copyQucs();
+#if QT_CONFIG(process)
+        const auto* circuitRF = menu.addAction(tr("Copy to circuitRF"));
+#endif
+
+        const QAction* selected = menu.exec(globalPosition);
+
+        if (selected == qucs)
+            copyQucs();
+#if QT_CONFIG(process)
+        else if (selected == circuitRF)
+            copyCircuitRF();
+#endif
+
     });
     // Clicking an end of the schematic opens the setup with the matching impedance focused.
     connect(schematic_, &SchematicWidget::sourceClicked, this, [this] { settings("goalR"); });
@@ -192,6 +294,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
     chart_->setFocus();
 }
 
+#ifndef Q_OS_WASM  // the web page is always the latest published build
 void MainWindow::checkForUpdates()
 {
     if (!updateNetwork_) updateNetwork_ = new QNetworkAccessManager(this);
@@ -233,6 +336,14 @@ void MainWindow::checkForUpdates()
         const QString current = QCoreApplication::applicationVersion();
         const QString currentBuildTag = QString::fromLatin1(RFDUDE_BUILD_TAG);
         const auto currentVersion = rf::parseReleaseVersion(current.toStdString());
+        QString currentReleasePublishedAt;
+        for (const auto& value : json.array()) {
+            const auto release = value.toObject();
+            if (release.value("tag_name").toString() == currentBuildTag) {
+                currentReleasePublishedAt = release.value("published_at").toString();
+                break;
+            }
+        }
         for (const auto& value : json.array()) {
             if (!value.isObject()) continue;
             const auto candidate = value.toObject();
@@ -262,13 +373,10 @@ void MainWindow::checkForUpdates()
                 && candidateVersion->major == currentVersion->major
                 && candidateVersion->minor == currentVersion->minor
                 && candidateVersion->patch == currentVersion->patch) {
-                if (rf::buildTagIsNewer(candidateTag.toStdString(), currentBuildTag.toStdString())) {
-                    newer = true;
-                } else if (candidatePrerelease
-                           && rf::parseBuildTag(candidateTag.toStdString())
-                           && !rf::parseBuildTag(currentBuildTag.toStdString())) {
-                    newer = true;
-                }
+                newer = rf::sameVersionBuildIsNewer(candidateTag.toStdString(),
+                    candidatePrerelease,
+                    candidate.value("published_at").toString().toStdString(),
+                    currentBuildTag.toStdString(), currentReleasePublishedAt.toStdString());
             }
             if (newer)
                 newerReleases.push_back({candidateTag, candidateName, candidateUrl, candidatePrerelease});
@@ -309,6 +417,7 @@ void MainWindow::checkForUpdates()
                 QUrl("https://github.com/llascari/RFdudeSmithChartV2/releases"));
     });
 }
+#endif
 
 void MainWindow::buildActions()
 {
@@ -368,13 +477,21 @@ void MainWindow::buildActions()
     // Schematic to LTspice
     action(exportMenu, tr("LTspice Schematic..."), {}, "exportLtspice", [this] { exportLtspice(); });
 
+#if QT_CONFIG(process)
+    // --- circuitRF submenu inside Export ---
+    QMenu *circuitRfMenu = exportMenu->addMenu(tr("circuit&RF"));
+    action(circuitRfMenu, tr("Copy schematic to clipboard"), {}, "copyCircuitRf", [this] { copyCircuitRF(); });
+#endif
+
     // --- Qucs-S submenu inside Export ---
     QMenu *qucsMenu = exportMenu->addMenu(tr("Qucs-&S"));
     action(qucsMenu, tr("Save file..."), {}, "exportQucs", [this] { exportQucs(); });
     action(qucsMenu, tr("Copy to clipboard"), {}, "copyQucs", [this] { copyQucs(); });
 
+#ifndef Q_OS_WASM  // a web page is left by closing its tab
     file->addSeparator();
     action(file, tr("&Quit"), QKeySequence::Quit, "quit", [this] { close(); });
+#endif
 
 
     undoAction_ = action(edit, tr("&Undo"), QKeySequence::Undo, "undo", [this] { undo(); });
@@ -398,7 +515,27 @@ void MainWindow::buildActions()
 
     auto* match = action(network, tr("MatchMe wizard..."), QKeySequence("W"), "matchWizard", [this] {
         const auto value = matchWizard(this, document_);
-        if (value) change([&](rf::Document& d) { d = *value; });
+        if (!value) return;
+        if (!value->inspect) {
+            change([&](rf::Document& d) { d = value->document; });
+            return;
+        }
+        // Broadband matching: the network is replaced only if the user applies one of the topologies.
+        // The new start / goal impedances, the S11 limit and the sweep come with it in one undoable step.
+        const auto outcome = inspectTopologies(this, value->document, *value->inspect);
+        if (!outcome.network) return;
+        twoPortResponse_ = false;  // a freshly created panel must not switch to the two-port view
+        rf::OptimizationMemorized stored;
+        const bool changed = change([&](rf::Document& d) {
+            d = value->document;
+            stored = rf::applyOptimization(d, &*outcome.network, false);
+        });
+        if (!changed) return;
+        showFrequencyResponse();
+        if (!stored.optimized)
+            QMessageBox::warning(this, tr("Memory full"),
+                tr("At most %1 networks can be memorized, so the new network could not be "
+                   "memorized. Remove a memorized network first.").arg(rf::maxMemorizedNetworks));
     });
     describe(match, tr("MatchMe"), tr("MatchMe wizard (W)"));
     synthesisBar->addAction(match);
@@ -520,14 +657,16 @@ void MainWindow::buildActions()
     action(network, tr("Frequency..."), QKeySequence("F"), "frequency", [this] { settings("frequency"); });
     action(network, tr("Reference Z0..."), QKeySequence("Z"), "reference", [this] { settings("z0"); });
     action(network, tr("Tuning percentage..."), QKeySequence("P"), "tuneStep", [this] { settings("step"); });
-    action(network, tr("Previous component"), QKeySequence(Qt::Key_Left), "previous", [this] {
+    // The schematic draws the components from the load (right) to the source (left), so the
+    // component on the left has the next index.
+    action(network, tr("Select component to the left"), QKeySequence(Qt::Key_Left), "selectLeft", [this] {
+        if (!document_.components.empty())
+            select((document_.selected + 1) % static_cast<int>(document_.components.size()));
+    });
+    action(network, tr("Select component to the right"), QKeySequence(Qt::Key_Right), "selectRight", [this] {
         if (!document_.components.empty())
             select((document_.selected + static_cast<int>(document_.components.size()) - 1)
                 % static_cast<int>(document_.components.size()));
-    });
-    action(network, tr("Next component"), QKeySequence(Qt::Key_Right), "next", [this] {
-        if (!document_.components.empty())
-            select((document_.selected + 1) % static_cast<int>(document_.components.size()));
     });
     for (const bool increase : {true, false}) {
         for (const auto modifier : {Qt::NoModifier, Qt::ControlModifier, Qt::ShiftModifier}) {
@@ -549,8 +688,10 @@ void MainWindow::buildActions()
                 });
             });
     }
+#ifndef Q_OS_WASM
     action(help, tr("Check for updates..."), {}, "checkForUpdates",
            [this] { checkForUpdates(); });
+#endif
     action(help, tr("About"), {}, "about", [this] {
         QMessageBox box(QMessageBox::Information, tr("RFdude Smith Chart V2"),
             tr("<p><b>RFdude Smith Chart V2 %1</b>"
@@ -565,6 +706,9 @@ void MainWindow::buildActions()
                "for this phase and performed most of the implementation work, "
                "including substantial code, testing, and documentation "
                "contributions, under Lance's direction and review."
+               "<br><a href=\"https://github.com/andresmmera\">andresmmera</a> made "
+               "significant contributions to the V2 implementation, including "
+               "circuit export, optimization, and synthesis work."
                "<br>Original V2 code and supplied legacy .lls examples are "
                "licensed under MIT; original application source and third-party "
                "materials are not included."
@@ -590,6 +734,13 @@ void MainWindow::buildActions()
                     QString::fromLatin1(qVersion())),
             QMessageBox::Ok, this);
         box.setTextFormat(Qt::RichText);
+#ifdef Q_OS_WASM
+        // The web build links Qt statically, under the GPLv3, which asks for the source offer.
+        box.setText(box.text().replace("dynamically linked", "statically linked")
+            + tr("<p>This web version is distributed under the "
+                 "<a href=\"https://www.gnu.org/licenses/gpl-3.0.html\">GPLv3</a>. "
+                 "Source code: <a href=\"%1\">%1</a></p>").arg(RFDUDE_SOURCE_URL));
+#endif
         box.exec();
     });
 }
@@ -604,6 +755,9 @@ bool MainWindow::isModified() const
 
 void MainWindow::refresh()
 {
+#ifdef Q_OS_WASM
+    platform::setUnsavedChanges(isModified());
+#endif
     setWindowTitle(QString("%1[*] - RFdude Smith Chart V2").arg(QString::fromStdString(document_.title)));
     setWindowModified(isModified());
     summary_->setText(tr("%1\nFrequency: %2 MHz     Z0: %3 Ω     Tune: %4%\nStart: %5     Goal: %6")
@@ -732,6 +886,8 @@ void MainWindow::ensureFrequencyResponse()
                 [this](const std::vector<rf::ResponseLimit>& limits) {
                     change([limits](rf::Document& d) { d.responseLimits = limits; });
                 });
+        connect(response_, &FrequencyResponseDialog::optimizationRequested, this,
+                [this](const rf::Sweep& sweep, bool terminated) { optimizeNetwork(sweep, terminated, true); });
         connect(response_, &FrequencyResponseDialog::memoryVisibilityChanged, this,
                 [this](int index, bool visible) {
                     change([=](rf::Document& d) {
@@ -778,8 +934,20 @@ void MainWindow::memorizeNetwork()
                 .arg(rf::maxMemorizedNetworks));
         return;
     }
-    keepingFocus([this] {
-        change([](rf::Document& d) { d.memories.push_back(rf::memorize(d)); });
+    // Ask for the name first, offering the automatic one. Cancel memorizes nothing; an empty
+    // name keeps the automatic one.
+    const QString suggested = QString::fromStdString(rf::memorize(document_).name);
+    bool accepted = false;
+    QString name = QInputDialog::getText(this, tr("Memorize network"), tr("Name"), QLineEdit::Normal,
+                                         suggested, &accepted).trimmed().left(200);
+    if (!accepted) return;
+    if (name.isEmpty()) name = suggested;
+    keepingFocus([this, name] {
+        change([&name](rf::Document& d) {
+            auto memory = rf::memorize(d);
+            memory.name = name.toStdString();
+            d.memories.push_back(std::move(memory));
+        });
         // The memory is shown in the response panel, so make sure the panel is visible. Unlike
         // showFrequencyResponse() this does not focus the plot: the user is probably tuning.
         ensureFrequencyResponse();
@@ -801,6 +969,27 @@ void MainWindow::recallMemory(int index)
             rf::recall(d, memory);
         });
     });
+}
+
+void MainWindow::optimizeNetwork(const rf::Sweep& sweep, bool terminated, bool askOptions)
+{
+    const auto outcome = askOptions ? optimizationWizard(this, document_, sweep, terminated)
+                                    : optimizationRun(this, document_, sweep, terminated);
+    if (!outcome.network && !outcome.memorizeOld) return;
+    // One undoable step: the old network may be memorized, the optimized network
+    // replaces it (the component count can differ, so the selection comes with
+    // it) and is memorized as "Opt N".
+    rf::OptimizationMemorized stored;
+    const bool changed = change([&](rf::Document& d) {
+        stored = rf::applyOptimization(d, outcome.network ? &*outcome.network : nullptr,
+                                       outcome.memorizeOld);
+    });
+    if (changed && ((outcome.network && !stored.optimized)
+                    || (outcome.memorizeOld && !stored.before)))
+        QMessageBox::warning(this, tr("Memory full"),
+            tr("At most %1 networks can be memorized, so not every network could be "
+               "memorized. Remove a memorized network first.")
+                .arg(rf::maxMemorizedNetworks));
 }
 
 void MainWindow::showFrequencyResponse()
@@ -845,16 +1034,16 @@ bool MainWindow::change(const std::function<void(rf::Document&)>& mutation)
 
 void MainWindow::chooseTouchstone()
 {
-    const auto path = QFileDialog::getOpenFileName(this, tr("Import Touchstone block or load"), {},
-        tr("Touchstone 1.x (*.s1p *.s2p *.S1P *.S2P);;All files (*)"));
-    if (!path.isEmpty()) importTouchstone(path);
+    platform::chooseFileToOpen(this, tr("Import Touchstone block or load"),
+        tr("Touchstone 1.x (*.s1p *.s2p *.S1P *.S2P);;All files (*)"),
+        [this](const QString& path) { importTouchstone(path); });
 }
 
 void MainWindow::chooseReferenceOverlay()
 {
-    const auto path = QFileDialog::getOpenFileName(this, tr("Import reference Touchstone overlay"), {},
-        tr("Touchstone 1.x (*.s1p *.s2p *.S1P *.S2P);;All files (*)"));
-    if (!path.isEmpty()) importReferenceOverlay(path);
+    platform::chooseFileToOpen(this, tr("Import reference Touchstone overlay"),
+        tr("Touchstone 1.x (*.s1p *.s2p *.S1P *.S2P);;All files (*)"),
+        [this](const QString& path) { importReferenceOverlay(path); });
 }
 
 bool MainWindow::importReferenceOverlay(const QString& path)
@@ -909,14 +1098,7 @@ bool MainWindow::importTouchstone(const QString& path)
             suffix == "s1p" ? 1 : 2, QFileInfo(path).fileName().toStdString());
         if (!change([&](rf::Document& d) {
             if (data.ports == 1) {
-                d.measuredLoad = data;
-                d.frequencyResponseConfigured = true;
-                d.frequencyResponseTerminated = true;
-                d.frequencyResponseStartMHz = data.samples.front().frequencyMHz;
-                d.frequencyResponseStopMHz = data.samples.back().frequencyMHz;
-                d.frequencyResponsePoints = 401;
-                d.frequencyResponseLogarithmic = false;
-                d.frequencyResponsePortOhms = data.referenceOhms;
+                rf::setMeasuredLoad(d, data);
             }
             else {
                 auto c = rf::defaultComponent(rf::Kind::Measured, d.frequencyMHz, d.referenceOhms);
@@ -946,24 +1128,26 @@ bool MainWindow::importTouchstone(const QString& path)
 
 void MainWindow::addComponent(rf::Kind kind)
 {
-    const auto value = editComponent(this, rf::defaultComponent(kind, document_.frequencyMHz, document_.referenceOhms), document_.decimalPlaces);
-    if (value) {
-        change([&](rf::Document& d) {
-            d.components.insert(d.components.begin() + d.selected + 1, *value);
-            ++d.selected;
-        });
-        chart_->setFocus(Qt::OtherFocusReason);
-    }
+    addComponent(kind, rf::defaultComponent(kind, document_.frequencyMHz,
+                                            document_.referenceOhms).connection);
 }
 
-void MainWindow::addComponent(rf::Kind kind, rf::Connection connection){
+void MainWindow::addComponent(rf::Kind kind, rf::Connection connection)
+{
     auto component = rf::defaultComponent(kind, document_.frequencyMHz, document_.referenceOhms);
     component.connection = connection;  // the editor opens with this connection selected
-    const auto value = editComponent(this, component, document_.decimalPlaces);
+    auto placement = Placement::Left;
+    // Without a selected component there is no left or right to choose from.
+    const auto value = editComponent(this, component, document_.decimalPlaces,
+                                     document_.selected >= 0 ? &placement : nullptr);
     if (value) {
         change([&](rf::Document& d) {
-            d.components.insert(d.components.begin() + d.selected + 1, *value);
-            ++d.selected;
+            // The schematic draws the components from the load (right) to the source (left), so
+            // the next index is on the left and taking the selected index is on the right.
+            const int index = d.selected >= 0 && placement == Placement::Right
+                ? d.selected : d.selected + 1;
+            d.components.insert(d.components.begin() + index, *value);
+            d.selected = index;
         });
         chart_->setFocus(Qt::OtherFocusReason);
     }
@@ -1172,13 +1356,23 @@ void MainWindow::newDocument()
 void MainWindow::chooseOpen()
 {
     if (!confirmDiscard()) return;
-    const auto path = QFileDialog::getOpenFileName(this, tr("Open or import network"), {},
-        tr("RFdude projects (*.rfs.json *.json *.lls);;All files (*)"));
-    if (!path.isEmpty()) openDocument(path);
+    platform::chooseFileToOpen(this, tr("Open or import network"),
+        tr("RFdude projects (*.rfs.json *.json *.lls);;All files (*)"),
+        [this](const QString& path) { openDocument(path); });
 }
 
 void MainWindow::chooseExample()
 {
+#ifdef Q_OS_WASM
+    // The examples are compiled into the web build.
+    if (!confirmDiscard()) return;
+    const QDir examples(":/examples");
+    bool accepted = false;
+    const QString name = QInputDialog::getItem(this, tr("Open example"), tr("Example"),
+        examples.entryList(QDir::Files), 0, false, &accepted);
+    if (!accepted) return;
+    const QString path = examples.filePath(name);
+#else
     const QDir application(QCoreApplication::applicationDirPath());
     QString directory;
     for (const auto& relative : {"../share/RFdudeSmithChartV2/examples",
@@ -1199,6 +1393,7 @@ void MainWindow::chooseExample()
     if (!confirmDiscard()) return;
     const auto path = QFileDialog::getOpenFileName(this, tr("Open example"), directory,
         tr("RFdude projects (*.rfs.json *.json *.lls);;All files (*)"));
+#endif
     if (!path.isEmpty() && openDocument(path)) {
         // Examples are templates, not user documents to overwrite on Save.
         path_.clear();
@@ -1235,9 +1430,20 @@ bool MainWindow::openDocument(const QString& path)
 bool MainWindow::chooseSave(bool saveAs)
 {
     QString path = path_;
+#ifdef Q_OS_WASM
+    // Every save is a download, so only its name is asked for.
+    if (saveAs || path.isEmpty()) {
+        bool accepted = false;
+        path = QInputDialog::getText(this, tr("Save network"), tr("File name"), QLineEdit::Normal,
+            path.isEmpty() ? "network.rfs.json" : QFileInfo(path).fileName(), &accepted);
+        if (!accepted || path.isEmpty()) return false;
+        path = platform::downloadPath(path);
+    }
+#else
     if (saveAs || path.isEmpty())
         path = QFileDialog::getSaveFileName(this, tr("Save network"), path.isEmpty() ? "network.rfs.json" : path,
             tr("RFdude V2 project (*.rfs.json)"));
+#endif
     if (path.isEmpty()) return false;
     if (!path.endsWith(".json", Qt::CaseInsensitive)) path += ".rfs.json";
     return saveDocument(path);
@@ -1249,6 +1455,7 @@ bool MainWindow::saveDocument(const QString& path)
         if (path.endsWith(".lls", Qt::CaseInsensitive))
             throw std::invalid_argument("Legacy projects are import-only. Save with the .rfs.json extension.");
         documents::save(path, document_);
+        platform::finishSave(path);
         path_ = path;
         saved_ = document_;
         imported_ = false;
@@ -1276,12 +1483,17 @@ void MainWindow::inspectImpedance(double real, double imaginary, QPoint position
 
 void MainWindow::exportChart()
 {
+#ifdef Q_OS_WASM
+    auto path = platform::downloadPath("smith-chart.png");
+#else
     auto path = QFileDialog::getSaveFileName(this, tr("Export network report"), "smith-chart.png", "PNG image (*.png)");
+#endif
     if (path.isEmpty()) return;
     if (!path.endsWith(".png", Qt::CaseInsensitive)) path += ".png";
     try {
         if (!chartImage().save(path, "PNG"))
             throw std::runtime_error(tr("Could not write chart image to %1.").arg(path).toStdString());
+        platform::finishSave(path);
         statusBar()->showMessage(tr("Exported %1").arg(path), 5000);
     } catch (const std::exception& e) {
         QMessageBox::critical(this, tr("Export failed"), e.what());
@@ -1384,6 +1596,9 @@ void MainWindow::closeEvent(QCloseEvent* event)
 
 void MainWindow::exportLtspice()
 {
+#ifdef Q_OS_WASM
+    const auto path = platform::downloadPath("smith-network.asc");
+#else
     QFileDialog dialog(this, tr("Export LTspice schematic"), {},
                        tr("LTspice schematic (*.asc)"));
     dialog.setAcceptMode(QFileDialog::AcceptSave);
@@ -1391,8 +1606,10 @@ void MainWindow::exportLtspice()
     dialog.selectFile("smith-network.asc");
     if (dialog.exec() != QDialog::Accepted) return;
     const auto path = dialog.selectedFiles().front();
+#endif
     try {
         ltspice::save(path, document_);
+        platform::finishSave(path);
         statusBar()->showMessage(tr("Exported %1").arg(path), 5000);
     } catch (const std::exception& e) {
         QMessageBox::critical(this, tr("LTspice export failed"), e.what());
@@ -1409,7 +1626,7 @@ namespace {
 const char qucsClipboardVersion[] = RFDUDE_QUCS_S_VERSION;
 }
 
-void MainWindow::showQucsNotes(const std::vector<std::string>& warnings)
+void MainWindow::showExportNotes(const QString& title, const std::vector<std::string>& warnings)
 {
     QStringList notes;
     for (const auto& w : warnings) {
@@ -1417,13 +1634,91 @@ void MainWindow::showQucsNotes(const std::vector<std::string>& warnings)
         if (!notes.contains(note)) notes << note;
     }
     if (!notes.isEmpty())
-        QMessageBox::information(this, tr("Qucs-S export notes"), notes.join("\n\n"));
+        QMessageBox::information(this, title, notes.join("\n\n"));
 }
+
+void MainWindow::showQucsNotes(const std::vector<std::string>& warnings)
+{
+    showExportNotes(tr("Qucs-S export notes"), warnings);
+}
+
+
+#if QT_CONFIG(process)
+QString MainWindow::locateCircuitRF()
+{
+    if (const auto tool = circuitRfToolPath(); !tool.isEmpty()) return tool;
+    QMessageBox::information(this, tr("circuitRF command-line tool"),
+        tr("This needs the circuitRF command-line tool, `circuitrf`. circuitRF's installer puts it in "
+           "~/.local/bin. Choose it on the next screen; the choice is remembered."));
+    const QString path = QFileDialog::getOpenFileName(this, tr("Locate circuitrf"), QDir::homePath());
+    if (path.isEmpty()) return {};
+    QSettings().setValue("circuitrf/tool", path);
+    return path;
+}
+
+void MainWindow::copyCircuitRF()
+{
+    const QString tool = locateCircuitRF();
+    if (tool.isEmpty()) return;
+    try {
+        const auto result = circuitrf::netlist(document_, "match", document_.decimalPlaces);
+        const WaitCursor wait;
+        QTemporaryDir temporary;
+        if (!temporary.isValid()) throw std::runtime_error("Could not create a temporary folder.");
+        for (const auto& file : result.files) writeFile(temporary.filePath(QString::fromStdString(file.name)), file.text);
+        writeFile(temporary.filePath("match.cnl"), result.netlist);
+        const auto drawn = runCircuitRf(tool, {"netlist", "match.cnl", "--to-schematic"}, temporary.path());
+        if (!drawn.ok) throw std::runtime_error(drawn.error.toStdString());
+        QJsonParseError parseError;
+        const auto parsed = QJsonDocument::fromJson(drawn.standardOutput, &parseError);
+        if (!parsed.isObject()) throw std::runtime_error(("circuitRF returned an unexpected schematic: " + parseError.errorString()).toStdString());
+
+        // A pasted part keeps pointing at its Touchstone file, but it lands in another folder than
+        // the one it was drawn for. Keep the files where they stay, and refer to them by full path.
+        QString filesFolder;
+        if (!result.files.empty()) {
+            filesFolder = QDir(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation))
+                              .filePath("circuitrf/" + QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss-zzz"));
+            QDir().mkpath(filesFolder);
+            for (const auto& file : result.files) writeFile(QDir(filesFolder).filePath(QString::fromStdString(file.name)), file.text);
+        }
+        auto root = parsed.object();
+        auto components = root.value("Components").toArray();
+        for (int c = 0; c < components.size(); ++c) {
+            auto component = components[c].toObject();
+            auto parameters = component.value("Parameters").toArray();
+            for (int p = 0; p < parameters.size(); ++p) {
+                auto parameter = parameters[p].toObject();
+                if (parameter.value("Name").toString() != "File") continue;
+                QString name = parameter.value("Expression").toString();
+                name.remove('"');
+                parameter["Expression"] = "\"" + QDir::fromNativeSeparators(QDir(filesFolder).filePath(QFileInfo(name).fileName())) + "\"";
+                parameters[p] = parameter;
+            }
+            component["Parameters"] = parameters;
+            components[c] = component;
+        }
+        root["Components"] = components;
+        // circuitRF reads its own clipboard format first and plain text after it, and a schematic
+        // in text form is exactly what its paste expects.
+        QGuiApplication::clipboard()->setText(QString::fromUtf8(QJsonDocument(root).toJson(QJsonDocument::Compact)));
+        statusBar()->showMessage(tr("Copied for circuitRF. In a circuitRF schematic choose Edit > Paste, then click to place it."), 12000);
+        auto notes = result.warnings;
+        notes.push_back("IMPORTANT!\nIn order to successfully copy the circuit, you must have a circuitRF workspace opened at this point.\n"
+                        "The clipboard carries the circuit, it does not include the analysis settings.");
+        if (!filesFolder.isEmpty())
+            notes.push_back(tr("The Touchstone files used by the circuit are kept in %1.").arg(filesFolder).toStdString());
+        showExportNotes(tr("circuitRF copy notes"), notes);
+    } catch (const std::exception& e) {
+        QMessageBox::critical(this, tr("circuitRF copy failed"), e.what());
+    }
+}
+#endif
 
 void MainWindow::copyQucs()
 {
     try {
-        const auto result = qucs::clipboard(document_, qucsClipboardVersion);
+        const auto result = qucs::clipboard(document_, qucsClipboardVersion, document_.decimalPlaces);
         QGuiApplication::clipboard()->setText(QString::fromStdString(result.text));
         statusBar()->showMessage(
             tr("Copied for Qucs-S %1. In Qucs-S choose Edit > Paste, then click to place it. "
@@ -1437,19 +1732,25 @@ void MainWindow::copyQucs()
 
 void MainWindow::exportQucs()
 {
+#ifdef Q_OS_WASM
+    const auto path = platform::downloadPath("smith-network.sch");
+#else
     QFileDialog dialog(this, tr("Export Qucs-S schematic"), {}, tr("Qucs-S schematic (*.sch)"));
     dialog.setAcceptMode(QFileDialog::AcceptSave);
     dialog.setDefaultSuffix("sch");
     dialog.selectFile("smith-network.sch");
     if (dialog.exec() != QDialog::Accepted) return;
     const auto path = dialog.selectedFiles().front();
+#endif
     try {
         const auto result = qucs::schematic(
-            document_, QFileInfo(path).completeBaseName().toStdString());
+            document_, QFileInfo(path).completeBaseName().toStdString(), qucs::defaultFileVersion,
+            document_.decimalPlaces);
         const auto data = QByteArray::fromStdString(result.text);
         QSaveFile file(path);
         if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size() || !file.commit())
             throw std::runtime_error(file.errorString().toStdString());
+        platform::finishSave(path);
         statusBar()->showMessage(tr("Exported %1").arg(path), 5000);
         showQucsNotes(result.warnings);
     } catch (const std::exception& e) {

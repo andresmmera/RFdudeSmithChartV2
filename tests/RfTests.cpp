@@ -66,6 +66,16 @@ private slots:
         QVERIFY(rf::buildTagIsNewer("build-44973106264-2", "build-44973106264-1"));
         QVERIFY(!rf::buildTagIsNewer("build-44973106264-1", "build-45038072166-1"));
         QVERIFY(!rf::parseBuildTag("v0.1.1").has_value());
+        QVERIFY(!rf::sameVersionBuildIsNewer("build-52275439666-1", true,
+            "2026-12-28T10:33:59Z", "v0.2.0", "2026-12-28T10:37:47Z"));
+        QVERIFY(rf::sameVersionBuildIsNewer("build-52300000000-1", true,
+            "2026-12-29T09:00:00Z", "v0.2.0", "2026-12-28T10:37:47Z"));
+        QVERIFY(!rf::sameVersionBuildIsNewer("build-52300000000-1", true,
+            "2026-12-29T09:00:00Z", "v0.2.0", ""));
+        QVERIFY(rf::sameVersionBuildIsNewer("build-52275439666-1", true,
+            "2026-12-28T10:33:59Z", "local", ""));
+        QVERIFY(!rf::sameVersionBuildIsNewer("build-52275439666-1", true,
+            "2026-12-28T10:33:59Z", "build-52275439666-1", ""));
     }
 
     void idealTransformers()

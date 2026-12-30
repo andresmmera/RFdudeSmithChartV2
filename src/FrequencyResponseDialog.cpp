@@ -1,4 +1,5 @@
 #include "FrequencyResponseDialog.h"
+#include "Platform.h"
 #include "Editors.h"
 
 #include "FrequencySpinBox.h"
@@ -395,7 +396,20 @@ FrequencyResponseDialog::FrequencyResponseDialog(const rf::Document& document, Q
     connect(exportButton, &QPushButton::clicked, this, &FrequencyResponseDialog::exportPlot);
     connect(touchstoneButton, &QPushButton::clicked, this, &FrequencyResponseDialog::exportTouchstone);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
-    layout->addWidget(buttons);
+    // Kept outside the button box: the box may show hidden buttons again when it lays out.
+    optimizeButton_ = new QPushButton(tr("Optimization"));
+    optimizeButton_->setObjectName("optimizeButton");
+    optimizeButton_->setAutoDefault(false);
+    optimizeButton_->setFocusPolicy(Qt::TabFocus);  // a click must not take the arrow keys
+    optimizeButton_->setToolTip(tr("Adjust the component values of the current network so that the "
+                                   "limits defined in Markers / limits are met."));
+    optimizeButton_->setVisible(!document_.responseLimits.empty());
+    connect(optimizeButton_, &QPushButton::clicked, this,
+            [this] { emit optimizationRequested(sweep_, terminated_); });
+    auto* bottomRow = new QHBoxLayout;
+    bottomRow->addWidget(optimizeButton_);
+    bottomRow->addWidget(buttons, 1);
+    layout->addLayout(bottomRow);
     connect(plot_, &ResponsePlotWidget::frequencySelected, this,
             [this](double frequency) {
                 emit frequencySelected(rf::nearestMeasuredFrequency(document_, frequency));
@@ -866,6 +880,7 @@ void FrequencyResponseDialog::updateAnnotations()
     }
     plot_->setMarkerMarks(std::move(marks));
     plot_->setLimitLines(std::move(lines));
+    if (optimizeButton_) optimizeButton_->setVisible(!document_.responseLimits.empty());
     if (annotations_) annotations_->setState(state);
 }
 
@@ -954,12 +969,18 @@ void FrequencyResponseDialog::exportPlot()
         QMessageBox::warning(this, tr("Cannot export response"), tr("Apply a valid sweep first."));
         return;
     }
+#ifdef Q_OS_WASM
+    auto path = platform::downloadPath("frequency-response.png");
+#else
     auto path = QFileDialog::getSaveFileName(this, tr("Export frequency response"),
                                             "frequency-response.png", tr("PNG image (*.png)"));
+#endif
     if (path.isEmpty()) return;
     if (!path.endsWith(".png", Qt::CaseInsensitive)) path += ".png";
     if (!responseImage().save(path, "PNG"))
         QMessageBox::critical(this, tr("Export failed"), tr("Could not write response image to %1.").arg(path));
+    else
+        platform::finishSave(path);
 }
 
 void FrequencyResponseDialog::exportTouchstone()
@@ -974,8 +995,12 @@ void FrequencyResponseDialog::exportTouchstone()
         : tr("Touchstone 2-port (*.s2p)");
     const QString defaultName = ports == 1
         ? "network-response.s1p" : "network-response.s2p";
+#ifdef Q_OS_WASM
+    auto path = platform::downloadPath(defaultName);
+#else
     auto path = QFileDialog::getSaveFileName(this, tr("Export Touchstone response"),
                                              defaultName, filter);
+#endif
     if (path.isEmpty()) return;
     if (!path.endsWith(ports == 1 ? ".s1p" : ".s2p", Qt::CaseInsensitive))
         path += ports == 1 ? ".s1p" : ".s2p";
@@ -995,6 +1020,8 @@ void FrequencyResponseDialog::exportTouchstone()
             throw std::runtime_error(file.errorString().toStdString());
         if (file.error() != QFileDevice::NoError)
             throw std::runtime_error(file.errorString().toStdString());
+        file.close();
+        platform::finishSave(path);
     } catch (const std::exception& e) {
         QMessageBox::critical(this, tr("Touchstone export failed"), e.what());
     }
