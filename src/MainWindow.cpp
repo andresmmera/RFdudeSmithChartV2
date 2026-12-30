@@ -640,14 +640,16 @@ void MainWindow::buildActions()
     action(network, tr("Frequency..."), QKeySequence("F"), "frequency", [this] { settings("frequency"); });
     action(network, tr("Reference Z0..."), QKeySequence("Z"), "reference", [this] { settings("z0"); });
     action(network, tr("Tuning percentage..."), QKeySequence("P"), "tuneStep", [this] { settings("step"); });
-    action(network, tr("Previous component"), QKeySequence(Qt::Key_Left), "previous", [this] {
+    // The schematic draws the components from the load (right) to the source (left), so the
+    // component on the left has the next index.
+    action(network, tr("Select component to the left"), QKeySequence(Qt::Key_Left), "selectLeft", [this] {
+        if (!document_.components.empty())
+            select((document_.selected + 1) % static_cast<int>(document_.components.size()));
+    });
+    action(network, tr("Select component to the right"), QKeySequence(Qt::Key_Right), "selectRight", [this] {
         if (!document_.components.empty())
             select((document_.selected + static_cast<int>(document_.components.size()) - 1)
                 % static_cast<int>(document_.components.size()));
-    });
-    action(network, tr("Next component"), QKeySequence(Qt::Key_Right), "next", [this] {
-        if (!document_.components.empty())
-            select((document_.selected + 1) % static_cast<int>(document_.components.size()));
     });
     for (const bool increase : {true, false}) {
         for (const auto modifier : {Qt::NoModifier, Qt::ControlModifier, Qt::ShiftModifier}) {
@@ -1097,24 +1099,26 @@ bool MainWindow::importTouchstone(const QString& path)
 
 void MainWindow::addComponent(rf::Kind kind)
 {
-    const auto value = editComponent(this, rf::defaultComponent(kind, document_.frequencyMHz, document_.referenceOhms), document_.decimalPlaces);
-    if (value) {
-        change([&](rf::Document& d) {
-            d.components.insert(d.components.begin() + d.selected + 1, *value);
-            ++d.selected;
-        });
-        chart_->setFocus(Qt::OtherFocusReason);
-    }
+    addComponent(kind, rf::defaultComponent(kind, document_.frequencyMHz,
+                                            document_.referenceOhms).connection);
 }
 
-void MainWindow::addComponent(rf::Kind kind, rf::Connection connection){
+void MainWindow::addComponent(rf::Kind kind, rf::Connection connection)
+{
     auto component = rf::defaultComponent(kind, document_.frequencyMHz, document_.referenceOhms);
     component.connection = connection;  // the editor opens with this connection selected
-    const auto value = editComponent(this, component, document_.decimalPlaces);
+    auto placement = Placement::Left;
+    // Without a selected component there is no left or right to choose from.
+    const auto value = editComponent(this, component, document_.decimalPlaces,
+                                     document_.selected >= 0 ? &placement : nullptr);
     if (value) {
         change([&](rf::Document& d) {
-            d.components.insert(d.components.begin() + d.selected + 1, *value);
-            ++d.selected;
+            // The schematic draws the components from the load (right) to the source (left), so
+            // the next index is on the left and taking the selected index is on the right.
+            const int index = d.selected >= 0 && placement == Placement::Right
+                ? d.selected : d.selected + 1;
+            d.components.insert(d.components.begin() + index, *value);
+            d.selected = index;
         });
         chart_->setFocus(Qt::OtherFocusReason);
     }

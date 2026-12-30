@@ -229,7 +229,7 @@ the focused dropdown selection.
 | `I` | Add ideal transformer (source-side : load-side turns ratio) |
 | `K` | Add coaxial cable or coax stub |
 | `B` | Open microstrip calculator / add microstrip element |
-| Left / Right | Select previous / next component (wraps) |
+| Left / Right | Select the component to the left / right in the schematic (wraps) |
 | Up / Down | Multiply selected value by `1 +/- tuning step / 100` |
 | Mouse wheel over chart | Tune selected value, one step per wheel notch |
 | Ctrl + Up/Down or wheel | Tune frequency |
@@ -261,6 +261,10 @@ Component dialogs open with the primary value selected for typing. Press
 **Enter** (or keypad Enter) to accept the component, or **Esc** to cancel.
 For compound RLC components, the initially selected field is the tuning
 parameter. The network setup dialog also uses OK as its default action.
+
+When a component is selected, the dialog for adding a new one (by key or from the
+component palette) has a **Position** field to place it to the left (default) or to the
+right of the selected component, as drawn in the schematic.
 
 ### Bottom schematic
 

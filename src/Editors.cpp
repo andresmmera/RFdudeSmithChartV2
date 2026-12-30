@@ -228,7 +228,7 @@ QString componentDescription(const rf::Component& c, int decimals)
 }
 
 std::optional<rf::Component> editComponent(QWidget* parent, const rf::Component& original,
-                                           int decimals)
+                                           int decimals, Placement* placement)
 {
     if (original.kind == rf::Kind::Measured) {
         QMessageBox::information(parent, "Measured two-port",
@@ -314,6 +314,15 @@ std::optional<rf::Component> editComponent(QWidget* parent, const rf::Component&
     auto* tuning = new QComboBox;
     tuning->setObjectName("tuningParameter");
     form->addRow("Keyboard tuning parameter", tuning);
+    QComboBox* side = nullptr;
+    if (placement) {
+        side = new QComboBox;
+        side->setObjectName("componentPlacement");
+        side->addItem("Left of selected component", static_cast<int>(Placement::Left));
+        side->addItem("Right of selected component", static_cast<int>(Placement::Right));
+        side->setCurrentIndex(side->findData(static_cast<int>(*placement)));
+        form->addRow("Position", side);
+    }
     bool tuningForLine = false;
     bool tuningPopulated = false;
     for (auto* control : dialog.findChildren<QComboBox*>())
@@ -518,6 +527,7 @@ std::optional<rf::Component> editComponent(QWidget* parent, const rf::Component&
         }
     });
     if (dialog.exec() != QDialog::Accepted) return std::nullopt;
+    if (placement) *placement = static_cast<Placement>(side->currentData().toInt());
     return result;
 }
 
