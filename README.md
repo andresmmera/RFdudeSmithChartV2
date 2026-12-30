@@ -229,7 +229,7 @@ the focused dropdown selection.
 | `I` | Add ideal transformer (source-side : load-side turns ratio) |
 | `K` | Add coaxial cable or coax stub |
 | `B` | Open microstrip calculator / add microstrip element |
-| Left / Right | Select previous / next component (wraps) |
+| Left / Right | Select the component to the left / right in the schematic (wraps) |
 | Up / Down | Multiply selected value by `1 +/- tuning step / 100` |
 | Mouse wheel over chart | Tune selected value, one step per wheel notch |
 | Ctrl + Up/Down or wheel | Tune frequency |

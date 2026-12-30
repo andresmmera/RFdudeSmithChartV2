@@ -797,7 +797,17 @@ private slots:
         QCOMPARE(window.document().components[1].capacitancePf, 27.675);
         table->selectRow(2);
         QCOMPARE(window.document().selected, 2);
+        // The arrows move the selection as drawn, wrapping at the ends.
         QTest::keyClick(schematic, Qt::Key_Right);
+        QCOMPARE(window.document().selected, 1);
+        QVERIFY(schematic->componentRect(1).left() > schematic->componentRect(2).left());
+        QTest::keyClick(schematic, Qt::Key_Left);
+        QCOMPARE(window.document().selected, 2);
+        QTest::keyClick(schematic, Qt::Key_Left);
+        QCOMPARE(window.document().selected, 0);
+        QTest::keyClick(schematic, Qt::Key_Right);
+        QCOMPARE(window.document().selected, 2);
+        QTest::keyClick(schematic, Qt::Key_Left);
         QCOMPARE(window.document().selected, 0);
         QTest::keyClick(schematic, Qt::Key_Delete);
         QCOMPARE(window.document().components.size(), std::size_t(2));
@@ -835,9 +845,9 @@ private slots:
                 schematic->mapFromScene(QPointF(schematic->componentRect(index).center().x(), 60)));
         };
         QVERIFY(isVisible(0));
-        action(window, "previous")->trigger();
+        action(window, "selectRight")->trigger();
         QVERIFY(isVisible(999));
-        action(window, "next")->trigger();
+        action(window, "selectLeft")->trigger();
         QVERIFY(isVisible(0));
         auto* scroll = schematic->horizontalScrollBar();
         scroll->setValue(scroll->maximum() / 2);
@@ -1528,7 +1538,7 @@ private slots:
         present(window);
         QCOMPARE(window.document().selected, 1);
         QVERIFY(window.document().components[1].connection == rf::Connection::Shunt);
-        QTest::keyClick(chart, Qt::Key_Left);
+        QTest::keyClick(chart, Qt::Key_Right);
         QCOMPARE(window.document().selected, 0);
         acceptEditor(window, 15);
         QTest::keyClick(chart, Qt::Key_C);
@@ -1768,7 +1778,7 @@ private slots:
         const auto path = directory.filePath("test.rfs.json");
         QVERIFY(window.saveDocument(path));
         QVERIFY(!window.isModified());
-        action(window, "previous")->trigger();
+        action(window, "selectRight")->trigger();
         QVERIFY(!window.isModified());
         const auto before = window.document();
         action(window, "increase_component")->trigger();

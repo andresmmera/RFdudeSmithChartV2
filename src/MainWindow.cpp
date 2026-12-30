@@ -640,14 +640,16 @@ void MainWindow::buildActions()
     action(network, tr("Frequency..."), QKeySequence("F"), "frequency", [this] { settings("frequency"); });
     action(network, tr("Reference Z0..."), QKeySequence("Z"), "reference", [this] { settings("z0"); });
     action(network, tr("Tuning percentage..."), QKeySequence("P"), "tuneStep", [this] { settings("step"); });
-    action(network, tr("Previous component"), QKeySequence(Qt::Key_Left), "previous", [this] {
+    // The schematic draws the components from the load (right) to the source (left), so the
+    // component on the left has the next index.
+    action(network, tr("Select component to the left"), QKeySequence(Qt::Key_Left), "selectLeft", [this] {
+        if (!document_.components.empty())
+            select((document_.selected + 1) % static_cast<int>(document_.components.size()));
+    });
+    action(network, tr("Select component to the right"), QKeySequence(Qt::Key_Right), "selectRight", [this] {
         if (!document_.components.empty())
             select((document_.selected + static_cast<int>(document_.components.size()) - 1)
                 % static_cast<int>(document_.components.size()));
-    });
-    action(network, tr("Next component"), QKeySequence(Qt::Key_Right), "next", [this] {
-        if (!document_.components.empty())
-            select((document_.selected + 1) % static_cast<int>(document_.components.size()));
     });
     for (const bool increase : {true, false}) {
         for (const auto modifier : {Qt::NoModifier, Qt::ControlModifier, Qt::ShiftModifier}) {
