@@ -1,3 +1,4 @@
+#include "ComponentPalette.h"
 #include "DocumentIO.h"
 #include "Editors.h"
 #include "MainWindow.h"
@@ -38,6 +39,7 @@
 #include <QTableWidget>
 #include <QTemporaryDir>
 #include <QTimer>
+#include <QToolButton>
 #include <QtTest>
 #include <map>
 
@@ -1543,6 +1545,81 @@ private slots:
         acceptEditor(window, 33);
         action(window, "editComponent")->trigger();
         QCOMPARE(window.document().components[0].capacitancePf, 33.0);
+    }
+
+    void componentPlacement()
+    {
+        MainWindow window;
+        present(window);
+        auto* table = window.findChild<QTableWidget*>();
+        auto* schematic = window.findChild<SchematicWidget*>();
+        auto* paletteButton = window.findChild<ComponentPalette*>()->findChild<QToolButton*>();
+        QVERIFY(paletteButton);
+        // Adds a component; side is the entry to choose, or -1 to keep the default.
+        const auto add = [&](double capacitance, bool offered, int side, bool palette, bool accept = true) {
+            bool shown = false;
+            QTimer::singleShot(0, &window, [&] {
+                auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+                if (!dialog) qFatal("Expected component editor.");
+                const auto cleanup = qScopeGuard([dialog] {
+                    if (dialog->isVisible()) dialog->reject();
+                });
+                shown = true;
+                auto* placement = dialog->findChild<QComboBox*>("componentPlacement");
+                QCOMPARE(placement != nullptr, offered);
+                if (placement) {
+                    QCOMPARE(placement->currentData().toInt(), int(Placement::Left));
+                    // Last field of the form: Tab goes from it to the first one, and back.
+                    auto* first = dialog->findChild<QComboBox*>("componentKind");
+                    first->setFocus();
+                    QTest::keyClick(first, Qt::Key_Backtab);
+                    QCOMPARE(dialog->focusWidget(), static_cast<QWidget*>(placement));
+                    QTest::keyClick(placement, Qt::Key_Tab);
+                    QCOMPARE(dialog->focusWidget(), static_cast<QWidget*>(first));
+                    if (side >= 0) placement->setCurrentIndex(placement->findData(side));
+                }
+                auto* kind = dialog->findChild<QComboBox*>("componentKind");
+                kind->setCurrentIndex(kind->findData(int(rf::Kind::Capacitor)));
+                dialog->findChild<QDoubleSpinBox*>("capacitance")->setValue(capacitance);
+                if (accept)
+                    dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
+            });
+            if (palette) paletteButton->click();
+            else action(window, "addC")->trigger();
+            QVERIFY(shown);
+        };
+        const auto values = [&] {
+            QList<double> result;
+            for (const auto& c : window.document().components) result << c.capacitancePf;
+            return result;
+        };
+        const int right = int(Placement::Right);
+        add(10, false, -1, false);  // empty ladder: nothing to be left or right of
+        add(20, true, -1, false);
+        QCOMPARE(values(), QList<double>({10, 20}));
+        QCOMPARE(window.document().selected, 1);
+        add(30, true, right, false);
+        QCOMPARE(values(), QList<double>({10, 30, 20}));
+        QCOMPARE(window.document().selected, 1);
+        QVERIFY(schematic->componentRect(1).left() > schematic->componentRect(2).left());
+        table->selectRow(0);
+        add(40, true, right, true);
+        QCOMPARE(values(), QList<double>({40, 10, 30, 20}));
+        QCOMPARE(window.document().selected, 0);
+        add(50, true, -1, true);  // the last choice is not kept
+        QCOMPARE(values(), QList<double>({40, 50, 10, 30, 20}));
+        add(60, true, right, false, false);
+        QCOMPARE(window.document().components.size(), std::size_t(5));
+        // Editing an existing component does not move it.
+        bool checked = false;
+        QTimer::singleShot(0, &window, [&] {
+            auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if (!dialog) qFatal("Expected component editor.");
+            checked = !dialog->findChild<QComboBox*>("componentPlacement");
+            dialog->reject();
+        });
+        action(window, "editComponent")->trigger();
+        QVERIFY(checked);
     }
 
     void componentClipboardAndInsertion()

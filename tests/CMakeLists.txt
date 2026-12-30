@@ -38,6 +38,7 @@ set(ui_interaction_cases
     setupAndPresets
     failedIoPreservesNetwork
     cancelEditorAndClose
+    componentPlacement
     componentClipboardAndInsertion
     componentShortcutContract
     renderChart

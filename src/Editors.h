@@ -8,6 +8,10 @@
 class QDoubleSpinBox;
 class QWidget;
 
+/// @brief Side of the selected component where a new one goes, as drawn in the schematic
+/// (source on the left, load on the right).
+enum class Placement { Left, Right };
+
  /// @brief Shows the modal component editor.
  /// RLC blocks the dialog:
  ///    - Resistance, Inductance or Capacitance as the keyboard tuning parameter
@@ -18,8 +22,10 @@ class QWidget;
  /// @param component Component to edit; measured blocks are shown read-only.
  /// @return The edited component, or std::nullopt if the dialog was cancelled.
 /// @param decimals  Decimal places accepted by the value fields.
+/// @param placement If not null, the dialog also asks where to place the component. The pointed
+///                  value is the initial choice and receives the user's choice on OK.
 std::optional<rf::Component> editComponent(QWidget* parent, const rf::Component& component,
-                                           int decimals);
+                                           int decimals, Placement* placement = nullptr);
 
 /// @brief Value of @p spin, or @p original unchanged if the field still shows it (rounded).
 /// Prevents OK from silently rounding values that have more decimals than the field shows.

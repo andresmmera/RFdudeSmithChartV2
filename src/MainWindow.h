@@ -48,7 +48,8 @@ private:
 
     /// @brief Adds a component with a given connection, for example from a palette button.
     /// @details The editor opens with this connection selected; the user can still change
-    /// it there. Nothing is added if the editor is cancelled.
+    /// it there, and choose the side of the selected component where the new one goes
+    /// (left by default). Nothing is added if the editor is cancelled.
     /// @param kind Component type.
     /// @param connection How the component is connected.
     void addComponent(rf::Kind kind, rf::Connection connection);

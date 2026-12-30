@@ -1097,24 +1097,26 @@ bool MainWindow::importTouchstone(const QString& path)
 
 void MainWindow::addComponent(rf::Kind kind)
 {
-    const auto value = editComponent(this, rf::defaultComponent(kind, document_.frequencyMHz, document_.referenceOhms), document_.decimalPlaces);
-    if (value) {
-        change([&](rf::Document& d) {
-            d.components.insert(d.components.begin() + d.selected + 1, *value);
-            ++d.selected;
-        });
-        chart_->setFocus(Qt::OtherFocusReason);
-    }
+    addComponent(kind, rf::defaultComponent(kind, document_.frequencyMHz,
+                                            document_.referenceOhms).connection);
 }
 
-void MainWindow::addComponent(rf::Kind kind, rf::Connection connection){
+void MainWindow::addComponent(rf::Kind kind, rf::Connection connection)
+{
     auto component = rf::defaultComponent(kind, document_.frequencyMHz, document_.referenceOhms);
     component.connection = connection;  // the editor opens with this connection selected
-    const auto value = editComponent(this, component, document_.decimalPlaces);
+    auto placement = Placement::Left;
+    // Without a selected component there is no left or right to choose from.
+    const auto value = editComponent(this, component, document_.decimalPlaces,
+                                     document_.selected >= 0 ? &placement : nullptr);
     if (value) {
         change([&](rf::Document& d) {
-            d.components.insert(d.components.begin() + d.selected + 1, *value);
-            ++d.selected;
+            // The schematic draws the components from the load (right) to the source (left), so
+            // the next index is on the left and taking the selected index is on the right.
+            const int index = d.selected >= 0 && placement == Placement::Right
+                ? d.selected : d.selected + 1;
+            d.components.insert(d.components.begin() + index, *value);
+            d.selected = index;
         });
         chart_->setFocus(Qt::OtherFocusReason);
     }

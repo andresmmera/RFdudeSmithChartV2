@@ -262,6 +262,10 @@ Component dialogs open with the primary value selected for typing. Press
 For compound RLC components, the initially selected field is the tuning
 parameter. The network setup dialog also uses OK as its default action.
 
+When a component is selected, the dialog for adding a new one (by key or from the
+component palette) has a **Position** field to place it to the left (default) or to the
+right of the selected component, as drawn in the schematic.
+
 ### Bottom schematic
 
 The schematic shows the source on the left and the starting-impedance load on
